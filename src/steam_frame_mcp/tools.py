@@ -11,6 +11,7 @@ from typing import Any
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
 from steam_frame_mcp.capture import capture_v4l2_png, default_fov_path, png_is_blank, read_png_rgba
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
+from steam_frame_mcp.dashboard_cdp import move_floating_window as move_floating_window_cdp
 from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
     add_vec,
@@ -42,6 +43,7 @@ from steam_frame_mcp.spatial import (
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
 from steam_frame_mcp.windows import list_windows as list_windows_impl
+from steam_frame_mcp.windows import relative_window_translation, snapshot_visible_gamescope_overlay
 
 _CLIENT: DaemonClient | None = None
 _BUBBLE_KINDS = {"reply", "thought", "typing"}
@@ -274,13 +276,43 @@ def launch_floating_app(
     timeout_s: float = 8.0,
     dock_location: str = "world",
     move_cursor: bool = True,
+    position: str | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    gap_m: float = 0.20,
+    relative_to: str | None = None,
+    restore_previous_window: bool = True,
 ) -> dict[str, Any]:
     if isinstance(command, str):
         argv = command.split()
     else:
         argv = list(command)
     avatar = _avatar_glide(CURSOR_STATUS["launch"], move_cursor=move_cursor)
-    result = launch_floating_app_impl(argv, timeout_s=timeout_s, dock_location=dock_location)
+    spatial_state = None
+    want_place = dock_location != "dashboard" and (
+        restore_previous_window
+        or position
+        or relative_to
+        or (x is not None and y is not None and z is not None)
+    )
+    if want_place:
+        raw = _daemon_call("get_spatial_state")
+        if isinstance(raw, dict) and "error" not in raw:
+            spatial_state = raw
+    result = launch_floating_app_impl(
+        argv,
+        timeout_s=timeout_s,
+        dock_location=dock_location,
+        position=position,
+        x=x,
+        y=y,
+        z=z,
+        gap_m=gap_m,
+        relative_to=relative_to,
+        restore_previous_window=restore_previous_window,
+        spatial_state=spatial_state,
+    )
     parked = None
     if move_cursor and result.overlay_key:
         parked = _avatar_glide(
@@ -298,9 +330,64 @@ def launch_floating_app(
         "notes": result.notes,
         "move_cursor": move_cursor,
     }
+    if result.previous_overlay_key:
+        out["previous_overlay_key"] = result.previous_overlay_key
+    if result.placement is not None:
+        out["placement"] = result.placement
+    if result.placement_warning:
+        out["placement_warning"] = result.placement_warning
     if parked or avatar:
         out["cursor"] = parked or avatar
     return out
+
+
+def move_floating_window(
+    overlay_key: str,
+    position: str | None = None,
+    relative_to: str | None = None,
+    gap_m: float = 0.20,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    dx: float | None = None,
+    dy: float | None = None,
+    dz: float | None = None,
+    restore_overlay_key: str | None = None,
+) -> dict[str, Any]:
+    """Move an already-floating Gamescope window via dashboard CDP."""
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    translation = None
+    delta = None
+    rotation = None
+    explicit = x is not None and y is not None and z is not None
+    if explicit:
+        translation = {"x": float(x), "y": float(y), "z": float(z)}
+    elif position:
+        state = _daemon_call("get_spatial_state")
+        ref_state = state if isinstance(state, dict) and "error" not in state else None
+        ref = snapshot_visible_gamescope_overlay(overlay_key=relative_to, state=ref_state)
+        if ref is None:
+            return {"ok": False, "error": "reference overlay not found"}
+        try:
+            translation = relative_window_translation(ref, position, gap_m)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        rotation = ref.get("orientation") if isinstance(ref.get("orientation"), dict) else None
+    elif dx is not None or dy is not None or dz is not None:
+        delta = {"x": float(dx or 0.0), "y": float(dy or 0.0), "z": float(dz or 0.0)}
+    if translation is None and delta is None and not restore_overlay_key:
+        return {
+            "ok": False,
+            "error": "provide position, x/y/z, dx/dy/dz, or restore_overlay_key",
+        }
+    return move_floating_window_cdp(
+        overlay_key,
+        translation=translation,
+        delta=delta,
+        rotation=rotation,
+        restore_overlay_key=restore_overlay_key,
+    )
 
 
 def close_window(

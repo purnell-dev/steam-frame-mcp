@@ -14,6 +14,7 @@ EXPECTED_TOOLS = {
     "get_spatial_state",
     "list_windows",
     "launch_floating_app",
+    "move_floating_window",
     "close_window",
     "capture_screen",
     "capture_fov",

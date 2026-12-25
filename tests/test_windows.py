@@ -102,6 +102,7 @@ def test_launch_docks_only_new_window_overlay(monkeypatch) -> None:
         or {"ok": True, "docked": True, "dock_location": location},
     )
     monkeypatch.setattr(windows, "resolve_launch_command", lambda command, listing=None: list(command))
+    monkeypatch.setattr(windows, "snapshot_visible_gamescope_overlay", lambda **_k: None)
 
     result = launch_floating_app(["konsole"], timeout_s=1.0, poll_interval_s=0.01)
     assert result.overlay_key == spawned
@@ -132,6 +133,7 @@ def test_launch_dashboard_location_skips_dock(monkeypatch) -> None:
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not dock")),
     )
     monkeypatch.setattr(windows, "resolve_launch_command", lambda command, listing=None: list(command))
+    monkeypatch.setattr(windows, "snapshot_visible_gamescope_overlay", lambda **_k: None)
     result = launch_floating_app(
         ["konsole"], timeout_s=1.0, poll_interval_s=0.01, dock_location="dashboard"
     )

@@ -15,8 +15,8 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 23 tools)
-    |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
+  steam-frame-mcp (Python FastMCP, 24 tools)
+    |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, vrwebhelper CDP, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
     |-- Mesh Conversion           : .glb / .gltf / .stl --> .obj + .mtl + .png
@@ -36,7 +36,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ## Key Capabilities
 
-- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked), inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
+- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked), inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly. Optional standing-space placement (`position="right"|"left"|"above"|"below"` or explicit `x,y,z`) uses SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) to set the dashboard React `xfTransform` and restore the previously docked desktop so it is not left hidden.
 - **Mixed-Reality FOV, Aligned 85° Laser Ray & Metric Depth (`capture_fov`):**
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
   - Projects the controller's live `/user/hand/{left,right}/pose/tip` pointer ray into the screenshot using SteamVR's symmetric **85° screenshot FOV** so the annotated ray aligns with the OEM pointer. Raw frames remain completely unannotated when `annotate_laser=false`.
@@ -60,7 +60,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (23 MCP Tools)
+## Tool Reference (24 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -72,7 +72,8 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `list_windows` | List `GAMESCOPE_FOCUSABLE_WINDOWS` matched to Gamescope SteamVR overlay keys. |
-| `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. |
+| `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` / `gap_m` / `relative_to` place the new window; `restore_previous_window` (default true) restores the previously visible docked desktop. |
+| `move_floating_window` | Move an already-floating Gamescope window via vrwebhelper CDP (`position` relative to another overlay, explicit `x,y,z`, or delta `dx,dy,dz`). |
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 
 ### Vision, FOV & Depth
@@ -148,6 +149,7 @@ steam-frame-mcp --transport stdio
 3. Call `get_spatial_state` — confirm live HMD pose, controller laser rays, and overlays.
 4. Call `capture_fov(annotate_laser=true, measure_depth=true)` — confirm aligned 85° laser ray and stereo-disparity depth reading.
 5. Call `spawn_3d_model(source="unit_cube", scale=0.1, physics=true, surface_id="nearest")` — confirm flush placement, bounce, and grip/trigger grab-and-throw.
+6. Optional 3D window placement: set `VRWebHelper.DebuggerEnabled` in `steamvr.vrsettings` (loopback `127.0.0.1:8089`), then `launch_floating_app(command=["konsole"], position="right")`.
 
 ---
 

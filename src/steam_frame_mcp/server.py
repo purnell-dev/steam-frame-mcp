@@ -44,10 +44,32 @@ def launch_floating_app(
     timeout_s: float = 8.0,
     dock_location: str = "world",
     move_cursor: bool = True,
+    position: Literal["right", "left", "above", "below"] | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    gap_m: float = 0.20,
+    relative_to: str | None = None,
+    restore_previous_window: bool = True,
 ) -> dict[str, Any]:
-    """Launch a GUI command on DISPLAY=:0 and float the new Gamescope overlay into world space."""
+    """Launch a GUI command on DISPLAY=:0 and float the new Gamescope overlay into world space.
+
+    Optional standing-space placement: explicit x/y/z, or position right/left/above/below
+    a reference overlay (defaults to the currently visible docked Gamescope window).
+    When docking to world, restores that previous desktop on the dashboard tab.
+    """
     return tools.launch_floating_app(
-        command, timeout_s=timeout_s, dock_location=dock_location, move_cursor=move_cursor
+        command,
+        timeout_s=timeout_s,
+        dock_location=dock_location,
+        move_cursor=move_cursor,
+        position=position,
+        x=x,
+        y=y,
+        z=z,
+        gap_m=gap_m,
+        relative_to=relative_to,
+        restore_previous_window=restore_previous_window,
     )
 
 
@@ -57,6 +79,36 @@ def close_window(
 ) -> dict[str, Any]:
     """Close a tracked window by PID or X11 id using WM_DELETE_WINDOW and/or SIGTERM."""
     return tools.close_window(pid=pid, window_id=window_id, move_cursor=move_cursor)
+
+
+@mcp.tool
+def move_floating_window(
+    overlay_key: str,
+    position: Literal["right", "left", "above", "below"] | None = None,
+    relative_to: str | None = None,
+    gap_m: float = 0.20,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    dx: float | None = None,
+    dy: float | None = None,
+    dz: float | None = None,
+    restore_overlay_key: str | None = None,
+) -> dict[str, Any]:
+    """Move an already-floating Gamescope window in standing space via vrwebhelper CDP."""
+    return tools.move_floating_window(
+        overlay_key,
+        position=position,
+        relative_to=relative_to,
+        gap_m=gap_m,
+        x=x,
+        y=y,
+        z=z,
+        dx=dx,
+        dy=dy,
+        dz=dz,
+        restore_overlay_key=restore_overlay_key,
+    )
 
 
 @mcp.tool
