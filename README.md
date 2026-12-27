@@ -173,6 +173,19 @@ cd steam-frame-mcp
    - `systemd/frame-vr-daemon.service`
    - `systemd/steam-frame-mcp.service` (Streamable HTTP on `http://127.0.0.1:8770/mcp`)
 
+### Uninstall
+
+```sh
+./scripts/uninstall.sh --dry-run   # show what would be removed, change nothing
+./scripts/uninstall.sh             # stop/disable services; remove units, enable symlinks,
+                                   # installed binaries, installed venv, runtime socket/temp files
+./scripts/uninstall.sh --purge     # also remove user config (~/.config/steam-frame-mcp:
+                                   # surfaces.json, settings.json), model cache, and the
+                                   # kde_monitors Desktop Mode override
+```
+
+The default uninstall keeps user config, cache, and the git checkout (including `.venv` and `daemon/build`). It is idempotent and never touches SteamOS system files, SteamVR, or other user services.
+
 ### Manual Run
 
 ```sh
@@ -231,7 +244,7 @@ daemon/
 ei/                   frame-ei-input on-demand libei helper
 src/steam_frame_mcp/  FastMCP server, daemon client, FOV projection, stereo depth, mesh converter
 systemd/              User systemd unit files
-scripts/              install-on-frame.sh, verify.sh, scan_pii.py
+scripts/              install-on-frame.sh, uninstall.sh, verify.sh, scan_pii.py
 tests/                Python pytest suite & mock daemon
 ```
 
