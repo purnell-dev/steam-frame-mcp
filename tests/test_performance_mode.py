@@ -57,6 +57,8 @@ def isolate_host_clocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(power, "DEVICE_TOML", tmp_path / "missing-steam-frame.toml")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.delenv(steam_cef.ENV_PORT, raising=False)
+    # Never reach the live Steam CEF on 127.0.0.1:8080; mock_steam_cef sets ENV_PORT.
+    monkeypatch.setattr(steam_cef, "DEFAULT_PORT", 9)
     monkeypatch.setattr(power, "vrcmd_path", lambda: None)
 
 
@@ -652,6 +654,22 @@ def test_cef_unreachable_falls_back_to_steamosctl(fake_ctl: FakeSteamOSCtl) -> N
     assert result["method"] == power.METHOD_STEAMOSCTL
     assert "only hardware clock caps" in result["note"]
     assert any(call[1] == SET_PROFILE and call[2] == "Powersave" for call in fake_ctl.calls)
+
+
+def test_steam_cef_get_js_binds_method_and_returns_base64() -> None:
+    js = steam_cef._GET_JS
+    assert "SteamClient.Settings.RegisterForSettingsArrayChanges(function" in js
+    assert "var register" not in js
+    assert "btoa(" in js
+
+
+def test_steam_cef_get_decodes_base64_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        steam_cef, "_eval", lambda *_a, **_k: {"ok": True, "settings": POWERSAVE_B64}
+    )
+    result = steam_cef.get_performance_profile()
+    assert result["ok"] is True
+    assert result["profile"] == "Powersave"
 
 
 def test_get_shared_js_context_ws_url(mock_steam_cef: MockSteamCef) -> None:
