@@ -1,6 +1,7 @@
 #include "sf_rpc.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -202,6 +203,7 @@ void RpcServer::serve_forever() {
   constexpr int kTickMs = 16;
   constexpr int kFollowUpGraceMs = 8;
   bool served = false;
+  auto last_tick = std::chrono::steady_clock::now();
   while (running_) {
     pollfd pfd{};
     pfd.fd = listen_fd_;
@@ -214,10 +216,14 @@ void RpcServer::serve_forever() {
         handle_client(client);
         close(client);
         served = true;
-        continue;
+        // Never starve the tick: a steady stream of requests still ticks every ~16 ms.
+        if (std::chrono::steady_clock::now() - last_tick < std::chrono::milliseconds(kTickMs)) {
+          continue;
+        }
       }
     }
     scene_->tick();
+    last_tick = std::chrono::steady_clock::now();
   }
 }
 
