@@ -15,10 +15,13 @@ Usage: scripts/uninstall.sh [--dry-run|-n] [--purge] [--help|-h]
   (no flags)   Stop and disable steam-frame-mcp.service and
                frame-vr-daemon.service; remove their unit files, enable
                symlinks, installed binaries, installed venv, and runtime
-               socket/temp files. Keeps user config, cache, and this checkout.
+               socket/temp files. Keeps user config, cache, user data
+               beside the venv (e.g. models/), and this checkout.
   -n, --dry-run  Print every action without changing anything.
   --purge      Also remove user config (surfaces.json, settings.json),
-               model cache, and the kde_monitors Desktop Mode override.
+               model cache, user data beside the installed venv (e.g.
+               ~/.local/share/steam-frame-mcp/models), and the
+               kde_monitors Desktop Mode override.
   -h, --help   Show this help.
 
 Never touches the git checkout, SteamOS system files, SteamVR, or other services.
@@ -111,7 +114,26 @@ fi
 remove_path "${HOME}/.local/bin/frame-vr-daemon"
 remove_path "${HOME}/.local/bin/frame-ei-input"
 remove_path "${HOME}/.local/bin/steam-frame-mcp"
-remove_path "${HOME}/.local/share/steam-frame-mcp"
+DATA_DIR="${HOME}/.local/share/steam-frame-mcp"
+if [[ "${PURGE}" -eq 1 ]]; then
+  # Purge removes the installed venv plus any user data kept beside it (e.g. models/).
+  remove_path "${DATA_DIR}"
+else
+  # Default removes only the installed venv; other contents (e.g. models/) are user data.
+  remove_path "${DATA_DIR}/venv"
+  if [[ -d "${DATA_DIR}" && ! -L "${DATA_DIR}" ]]; then
+    remaining="$(find "${DATA_DIR}" -mindepth 1 -maxdepth 1 ! -name venv -print -quit 2>/dev/null)"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      if [[ -z "${remaining}" ]]; then
+        say "[dry-run] remove ${DATA_DIR} (empty after removing venv)"
+        REMOVED+=("${DATA_DIR}")
+      fi
+    elif rmdir -- "${DATA_DIR}" 2>/dev/null; then
+      say "removed ${DATA_DIR}"
+      REMOVED+=("${DATA_DIR}")
+    fi
+  fi
+fi
 
 # --- runtime sockets and temp files ----------------------------------------
 RUNTIME_DIRS=("${RUNTIME_DIR}" "/run/user/${UID_NUM}" "/tmp")
@@ -162,6 +184,9 @@ if [[ "${PURGE}" -eq 1 ]]; then
     fi
   done
 else
+  if [[ -d "${DATA_DIR}" ]] && [[ -n "$(find "${DATA_DIR}" -mindepth 1 -maxdepth 1 ! -name venv -print -quit 2>/dev/null)" ]]; then
+    PRESERVED+=("${DATA_DIR} (user data beside the installed venv, e.g. models/)")
+  fi
   for dir in "${CONFIG_DIRS[@]}" "${CACHE_DIR}"; do
     if [[ -e "${dir}" ]]; then
       PRESERVED+=("${dir}")

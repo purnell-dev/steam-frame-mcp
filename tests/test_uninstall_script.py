@@ -259,3 +259,50 @@ def test_clean_home_without_systemctl(tmp_path: Path) -> None:
         )
         assert result.returncode == 0, result.stderr
     assert list(home.iterdir()) == []
+
+
+def _share(env: Env) -> Path:
+    return env.home / ".local" / "share" / "steam-frame-mcp"
+
+
+def test_default_preserves_models_beside_venv(env: Env) -> None:
+    model = _write(_share(env) / "models" / "foo.obj", "o foo\n")
+    result = env.run()
+    assert result.returncode == 0, result.stderr
+    assert not (_share(env) / "venv").exists()
+    assert model.exists()
+    assert _share(env).is_dir()
+    assert "Preserved" in result.stdout
+    assert str(_share(env)) in result.stdout.split("Preserved", 1)[1]
+    # second run stays clean and still preserves models
+    again = env.run()
+    assert again.returncode == 0, again.stderr
+    assert model.exists()
+
+
+def test_default_dry_run_reports_models_preserved(env: Env) -> None:
+    model = _write(_share(env) / "models" / "foo.obj", "o foo\n")
+    before = _snapshot(env.tmp)
+    result = env.run("--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert _snapshot(env.tmp) == before
+    assert f"[dry-run] remove {_share(env) / 'venv'}" in result.stdout
+    assert f"remove {_share(env)}\n" not in result.stdout
+    assert str(_share(env)) in result.stdout.split("Preserved", 1)[1]
+    assert model.exists()
+
+
+def test_default_removes_share_dir_when_only_venv(env: Env) -> None:
+    assert [p.name for p in _share(env).iterdir()] == ["venv"]
+    dry = env.run("--dry-run")
+    assert f"[dry-run] remove {_share(env)} (empty after removing venv)" in dry.stdout
+    result = env.run()
+    assert result.returncode == 0, result.stderr
+    assert not _share(env).exists()
+
+
+def test_purge_removes_models_beside_venv(env: Env) -> None:
+    _write(_share(env) / "models" / "foo.obj", "o foo\n")
+    result = env.run("--purge")
+    assert result.returncode == 0, result.stderr
+    assert not _share(env).exists()
