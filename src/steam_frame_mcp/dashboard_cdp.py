@@ -27,7 +27,14 @@ from typing import Any
 from urllib.parse import urlparse
 
 from steam_frame_mcp.parsers import is_gamescope_window_overlay
-from steam_frame_mcp.spatial import Vec3, mat34_to_quat, quat_normalize, quat_rotate, unscale_mat34
+from steam_frame_mcp.spatial import (
+    Vec3,
+    as_mat34,
+    mat34_to_quat,
+    quat_normalize,
+    quat_rotate,
+    unscale_mat34,
+)
 
 DEFAULT_PORT = 8089
 ENV_PORT = "STEAM_FRAME_VRWEBHELPER_PORT"
@@ -604,10 +611,32 @@ def effective_overlay_width_m(overlay: Mapping[str, Any] | None) -> float:
     return effective if effective > 1e-4 else 1.0
 
 
+def _matrix_orientation(pose: Mapping[str, Any]) -> dict[str, float] | None:
+    """Orientation from the pose matrix with each rotation column normalized."""
+    matrix = as_mat34(pose.get("matrix"))
+    if matrix is None:
+        return None
+    lengths = [
+        sqrt(sum(matrix[r][c] * matrix[r][c] for r in range(3))) for c in range(3)
+    ]
+    if min(lengths) <= 1e-4:
+        return None
+    unscaled, _scale_x = unscale_mat34(matrix)
+    return quat_normalize(mat34_to_quat(unscaled))
+
+
 def overlay_orientation(pose: Mapping[str, Any] | None) -> dict[str, float] | None:
-    """Normalized live OpenVR orientation; falls back to the pose matrix."""
+    """Live OpenVR orientation from the normalized pose matrix.
+
+    ``pose.orientation`` is derived by the daemon from the scaled matrix and can
+    carry a skewed yaw, so it is only a fallback when the matrix is missing or
+    degenerate.
+    """
     if not isinstance(pose, Mapping):
         return None
+    from_matrix = _matrix_orientation(pose)
+    if from_matrix is not None:
+        return from_matrix
     orientation = pose.get("orientation")
     if orientation is not None:
         try:
@@ -616,13 +645,6 @@ def overlay_orientation(pose: Mapping[str, Any] | None) -> dict[str, float] | No
             parsed = None
         if parsed is not None:
             return quat_normalize(parsed)
-    matrix = pose.get("matrix")
-    if isinstance(matrix, list) and len(matrix) >= 3:
-        try:
-            unscaled, _scale_x = unscale_mat34(matrix)
-            return quat_normalize(mat34_to_quat(unscaled))
-        except (TypeError, ValueError, IndexError):
-            return None
     return None
 
 
@@ -720,7 +742,28 @@ def compute_relative_translation(
     origin = overlay_translation(ref_overlay)
     right, up = overlay_local_axes(ref_overlay.get("pose") if isinstance(ref_overlay.get("pose"), dict) else None)
     width = effective_overlay_width_m(ref_overlay)
-    target_width = effective_overlay_width_m(target_overlay) if target_overlay else width
+    target_width = width
+    if target_overlay:
+        target_width = effective_overlay_width_m(target_overlay)
+        ref_scale = overlay_axis_scale(
+            ref_overlay.get("pose") if isinstance(ref_overlay.get("pose"), dict) else None
+        )
+        target_scale = overlay_axis_scale(
+            target_overlay.get("pose") if isinstance(target_overlay.get("pose"), dict) else None
+        )
+        # A newly floated Gamescope overlay can still report an identity (scale
+        # 1.0) pose matrix; borrow the scaled reference's dashboard scale.
+        if (
+            abs(target_scale - 1.0) < 1e-3
+            and abs(ref_scale - 1.0) >= 1e-3
+            and is_gamescope_window_overlay(str(target_overlay.get("key") or ""))
+        ):
+            try:
+                raw = float(target_overlay.get("width_m") or 0.0)
+            except (TypeError, ValueError):
+                raw = 0.0
+            if raw * ref_scale > 1e-4:
+                target_width = raw * ref_scale
     gap = float(gap_m)
     if pos in {"right", "left"}:
         shift = (width + target_width) / 2.0 + gap
