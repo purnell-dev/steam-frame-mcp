@@ -67,7 +67,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling. When the default mic is a PipeWire ALSA loopback wrapper, `mic_input_volume` follows `node.driver-id` so mute/volume hit the physical ALSA capture node live apps actually read.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
-  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on).
+  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on). When `auto_bubble` is on, every MCP tool call also shows an immediate in-flight 3D cursor bubble (e.g. `Launching firefox…`, `Checking spatial state…`) the moment the call arrives, before the tool runs; explicit cursor, bubble, and preference tools are skipped.
 
 ---
 

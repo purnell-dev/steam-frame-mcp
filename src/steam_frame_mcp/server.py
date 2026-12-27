@@ -8,6 +8,7 @@ from typing import Any, Literal
 from fastmcp import FastMCP
 
 from steam_frame_mcp import tools
+from steam_frame_mcp.inflight import InflightBubbleMiddleware
 
 mcp = FastMCP(
     "steam-frame-mcp",
@@ -19,6 +20,7 @@ mcp = FastMCP(
         "live agent status and thought updates."
     ),
 )
+mcp.add_middleware(InflightBubbleMiddleware())
 
 
 @mcp.tool
