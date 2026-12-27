@@ -382,7 +382,7 @@ def get_battery_status() -> dict[str, Any]:
 
 
 def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
-    """Get or set the Steam Frame OEM performance profile via steamosctl.
+    """Get or set Steam Frame Playtime / Performance via Steam CEF, with steamosctl fallback.
 
     Omit mode for a read-only get. Reads skip auto-bubble unless status is passed.
     Mutations piggyback a thought bubble ("Setting performance mode" by default).

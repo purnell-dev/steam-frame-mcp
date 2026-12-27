@@ -770,7 +770,7 @@ def _loopback_ws_addr(ws_url: str) -> tuple[str, int, str]:
     parsed = urlparse(ws_url)
     host = parsed.hostname or LOOPBACK
     if host not in {LOOPBACK, "localhost", "::1"}:
-        raise ValueError("vrwebhelper DevTools is loopback-only")
+        raise ValueError("DevTools is loopback-only")
     port = parsed.port or DEFAULT_PORT
     path = parsed.path or "/"
     if parsed.query:
@@ -778,22 +778,40 @@ def _loopback_ws_addr(ws_url: str) -> tuple[str, int, str]:
     return LOOPBACK, int(port), path
 
 
+def fetch_devtools_targets(
+    port: int,
+    timeout_s: float = 1.5,
+    paths: Sequence[str] = (JSON_LIST_PATH,),
+) -> list[Any]:
+    """GET Chromium /json or /json/list from a loopback DevTools port."""
+    last: list[Any] = []
+    for path in paths:
+        suffix = path if str(path).startswith("/") else f"/{path}"
+        url = f"http://{LOOPBACK}:{int(port)}{suffix}"
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+        except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+            continue
+        try:
+            pages = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(pages, dict):
+            pages = [pages]
+        if not isinstance(pages, list):
+            continue
+        last = pages
+        if pages:
+            return pages
+    return last
+
+
 def get_systemui_ws_url(port: int | None = None, timeout_s: float = 1.5) -> str | None:
     resolved = resolve_vrwebhelper_port(port)
-    url = f"http://{LOOPBACK}:{resolved}{JSON_LIST_PATH}"
-    req = urllib.request.Request(url, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-    except (OSError, urllib.error.URLError, TimeoutError, ValueError):
-        return None
-    try:
-        pages = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(pages, dict):
-        pages = [pages]
-    if not isinstance(pages, list):
+    pages = fetch_devtools_targets(resolved, timeout_s=timeout_s, paths=(JSON_LIST_PATH,))
+    if not pages:
         return None
 
     def ws_of(page: Any) -> str | None:
@@ -888,18 +906,27 @@ class CDPClient:
     def _recv(self) -> tuple[int, bytes]:
         return _decode_ws_frame(self._recv_exact)
 
-    def eval_js(self, expression: str, timeout_s: float | None = None) -> Any:
+    def eval_js(
+        self,
+        expression: str,
+        timeout_s: float | None = None,
+        *,
+        await_promise: bool = False,
+    ) -> Any:
         if self._sock is None:
             raise ConnectionError("websocket is closed")
         if timeout_s is not None:
             self._sock.settimeout(timeout_s)
         msg_id = self._next_id
         self._next_id += 1
+        params: dict[str, Any] = {"expression": expression, "returnByValue": True}
+        if await_promise:
+            params["awaitPromise"] = True
         payload = json.dumps(
             {
                 "id": msg_id,
                 "method": "Runtime.evaluate",
-                "params": {"expression": expression, "returnByValue": True},
+                "params": params,
             }
         )
         self._send(OP_TEXT, payload.encode("utf-8"))
