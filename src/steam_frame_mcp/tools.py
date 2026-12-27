@@ -54,6 +54,7 @@ from steam_frame_mcp.freeze import (
 )
 from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
+from steam_frame_mcp.kde_monitors import kde_monitors as kde_monitors_impl
 from steam_frame_mcp.model_convert import resolve_model_source
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
 from steam_frame_mcp.power import performance_mode as performance_mode_impl
@@ -2367,3 +2368,16 @@ def list_frozen() -> dict[str, Any]:
         "items": items,
         "count": len(items),
     }
+
+
+def kde_monitors(
+    action: str = "status",
+    count: int | None = None,
+    output: str | int | None = None,
+    side: str | None = None,
+    auto_configure: bool = False,
+) -> dict[str, Any]:
+    """Native multi-monitor KDE Desktop Mode control (see kde_monitors module)."""
+    return kde_monitors_impl(
+        action=action, count=count, output=output, side=side, auto_configure=auto_configure
+    )

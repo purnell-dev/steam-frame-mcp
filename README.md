@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 45 tools)
+  steam-frame-mcp (Python FastMCP, 46 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Audio (wpctl)             : speaker sink + mic source volume/mute
     |-- Performance profile       : Steam CEF Playtime/Performance + steamosctl fallback
@@ -71,7 +71,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (45 MCP Tools)
+## Tool Reference (46 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -80,6 +80,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `get_battery_status` | Read headset (and any peripheral) battery status from Linux `/sys/class/power_supply` — percent, charging, voltage/current/power, and estimated minutes remaining or to full. Pure sysfs, no polling. |
 | `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, cursor (`dragging` / `dragged_by` while a trigger-laser grab is held), surfaces, and Gamescope windows. |
 | `performance_mode` | Get or set Steam Frame's native Playtime (`Powersave`) / Performance profile via Steam CEF SharedJSContext, falling back to `/usr/bin/steamosctl` for Balanced and when CEF is unreachable. Omit `mode` to read live state (`profile`, `playtime_active`, `method`, `hardware_profile`, `clocks`). `playtime` is an alias for Playtime. ARM64 Steam Frame has no continuous TDP slider. Mutations piggyback a cursor thought bubble (`"Setting performance mode"` by default); pure reads skip auto-bubble unless `status` is passed. |
+| `kde_monitors` | Native multi-monitor KDE Desktop Mode, zero shims. `status` (default) lists live nested-Plasma outputs from `kscreen-doctor -o` plus the configured `output_count` and whether a Desktop Mode restart is pending. `configure` / `set_count` (`count` 1..4) writes a user-space XDG override (`~/.local/share/applications/deckard-nested-desktop.desktop` -> `~/.local/bin/steamos-nested-desktop-multi`, adding `--output-count N` to Valve's shadowed `kwin_wayland_wrapper`; no rootfs changes, survives SteamOS updates); `count=1` removes it. Applies on the next Desktop Mode start and returns `restart_required` with a warning that restarting closes desktop apps and may drop the MCP client connection. `enable` / `disable` (`output` like `X11-1` or monitor index `2`, optional `side` `right`/`left` of `X11-0`) toggles an existing output live; if it does not exist yet, returns `restart_required` (writes the override when `auto_configure=True`). Never restarts or kills the running nested KDE session. |
 
 ### Windows & Floating Apps
 | Tool | Description |

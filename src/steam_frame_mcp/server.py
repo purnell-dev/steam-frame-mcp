@@ -54,6 +54,37 @@ def performance_mode(mode: str | None = None, status: str | None = None) -> dict
 
 
 @mcp.tool
+def kde_monitors(
+    action: str = "status",
+    count: int | None = None,
+    output: str | int | None = None,
+    side: Literal["right", "left"] | None = None,
+    auto_configure: bool = False,
+) -> dict[str, Any]:
+    """Native multi-monitor KDE Desktop Mode: status, configure output count, enable/disable monitors.
+
+    Zero shims: extra monitors are stock KWin X11-windowed outputs, each a separate
+    Gamescope window. Actions:
+    - status (default): live outputs from kscreen-doctor -o in the nested Plasma
+      session, the configured output_count, and whether a Desktop Mode restart is pending.
+    - configure / set_count (count 1..4): writes a user-space XDG override of Valve's
+      Desktop Mode launcher (~/.local/share/applications/deckard-nested-desktop.desktop
+      pointing at ~/.local/bin/steamos-nested-desktop-multi, which adds --output-count N);
+      count=1 removes it. Takes effect on the next Desktop Mode start and returns
+      restart_required with a warning that restarting closes desktop apps and may
+      drop the MCP client connection.
+    - enable / disable (output like X11-1 or monitor index 2, optional side right/left
+      of X11-0): toggles an existing output live with kscreen-doctor. If the output
+      does not exist yet, returns restart_required (and writes the override when
+      auto_configure=True).
+    Never restarts or kills the running nested KDE session.
+    """
+    return tools.kde_monitors(
+        action=action, count=count, output=output, side=side, auto_configure=auto_configure
+    )
+
+
+@mcp.tool
 def get_spatial_state() -> dict[str, Any]:
     """Return HMD pose, left/right controller laser rays and overlay hits, chaperone, overlays, and Gamescope windows."""
     return tools.get_spatial_state()
