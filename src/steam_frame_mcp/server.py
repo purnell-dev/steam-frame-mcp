@@ -38,13 +38,17 @@ def get_battery_status() -> dict[str, Any]:
 
 @mcp.tool
 def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
-    """Get or set the Steam Frame OEM performance profile via /usr/bin/steamosctl.
+    """Get or set Steam Frame's native Playtime / Performance profile.
 
-    Steam Frame ARM64 exposes three discrete notches (Performance, Balanced,
-    Powersave) and no continuous TDP slider. Omit mode to read the current
-    profile and available notches. Friendly aliases (perf/high, mid/default,
-    battery/eco/low, …) are accepted. Reads skip auto-bubble unless status is
-    passed; mutations piggyback a thought bubble ("Setting performance mode").
+    Playtime (`Powersave`, alias `playtime`) and Performance go through Steam
+    CEF SharedJSContext (`SteamClient.Settings.SetSetting` field 22010) so the
+    full OEM stack flips. Balanced and other custom notches fall back to
+    `/usr/bin/steamosctl`. Live readback prefers CEF field 22010, then OpenVR
+    `steamvr.performanceProfile` plus sysfs clocks — not `steamosctl get`,
+    which is stuck on Performance in steamos-manager 26.4.1-5. Omit mode to
+    read. Friendly aliases (playtime, perf/high, mid/default, battery/eco/low)
+    are accepted. Reads skip auto-bubble unless status is passed; mutations
+    piggyback a thought bubble ("Setting performance mode").
     """
     return tools.performance_mode(mode=mode, status=status)
 

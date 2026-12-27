@@ -1,16 +1,31 @@
-"""Unit tests for the steamosctl-backed performance_mode tool."""
+"""Unit tests for performance_mode (Steam CEF Playtime + steamosctl fallback)."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from steam_frame_mcp import power, tools
+from steam_frame_mcp import power, steam_cef, tools
 from steam_frame_mcp.daemon_client import DaemonClient
+from steam_frame_mcp.settings_proto import (
+    PERFORMANCE_B64,
+    POWERSAVE_B64,
+    PROFILE_FIELD,
+    decode_profile_field,
+    decode_profile_setting_b64,
+    decode_varint,
+    encode_profile_setting,
+    encode_profile_setting_b64,
+    extract_profile_from_settings,
+)
 from tests.mock_daemon import MockDaemon
+from tests.test_dashboard_cdp import MockCDPServer
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 GET_PROFILE = "get-performance-profile"
 GET_AVAILABLE = "get-available-performance-profiles"
@@ -32,6 +47,17 @@ CURRENT_STDOUT = {
 
 def _completed(args: list[str], stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(args, returncode, stdout, "")
+
+
+@pytest.fixture(autouse=True)
+def isolate_host_clocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not read this machine's cpufreq / vrsettings / vrcmd during unit tests."""
+    monkeypatch.setattr(power, "CPUFREQ_ROOT", tmp_path / "cpufreq")
+    monkeypatch.setattr(power, "GPU_MAX_FREQ", tmp_path / "gpu" / "max_freq")
+    monkeypatch.setattr(power, "DEVICE_TOML", tmp_path / "missing-steam-frame.toml")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv(steam_cef.ENV_PORT, raising=False)
+    monkeypatch.setattr(power, "vrcmd_path", lambda: None)
 
 
 @pytest.fixture
@@ -128,6 +154,10 @@ def test_parse_current_and_available_profiles() -> None:
         ("battery", "Powersave"),
         ("eco", "Powersave"),
         ("low", "Powersave"),
+        ("playtime", "Powersave"),
+        ("PLAYTIME", "Powersave"),
+        ("play_time", "Powersave"),
+        ("play-time", "Powersave"),
         ("  Power   Saving  ", "Powersave"),
     ],
 )
@@ -137,15 +167,17 @@ def test_normalize_mode_aliases(raw: str, canonical: str) -> None:
 
 def test_read_only_get(fake_ctl: FakeSteamOSCtl) -> None:
     result = power.performance_mode()
-    assert result == {
-        "ok": True,
-        "profile": "Performance",
-        "available_profiles": ["Balanced", "Performance", "Powersave"],
-    }
+    assert result["ok"] is True
+    assert result["profile"] == "Performance"
+    assert result["playtime_active"] is False
+    assert result["method"] == power.METHOD_STEAMOSCTL
+    assert result["available_profiles"] == ["Balanced", "Performance", "Powersave"]
+    assert "always reports Performance" in result["note"]
     actions = [call[1] for call in fake_ctl.calls]
-    assert actions == [GET_PROFILE, GET_AVAILABLE]
+    assert GET_PROFILE in actions
+    assert GET_AVAILABLE in actions
     assert SET_PROFILE not in actions
-    assert fake_ctl.timeouts == [3.0, 3.0]
+    assert all(timeout == 3.0 for timeout in fake_ctl.timeouts)
 
 
 @pytest.mark.parametrize(
@@ -162,6 +194,7 @@ def test_read_only_get(fake_ctl: FakeSteamOSCtl) -> None:
         ("default", "Balanced"),
         ("power-save", "Powersave"),
         ("power saving", "Powersave"),
+        ("playtime", "Powersave"),
     ],
 )
 def test_set_canonical_and_aliases(fake_ctl: FakeSteamOSCtl, mode: str, target: str) -> None:
@@ -169,9 +202,12 @@ def test_set_canonical_and_aliases(fake_ctl: FakeSteamOSCtl, mode: str, target: 
     result = power.performance_mode(mode)
     assert result["ok"] is True
     assert result["profile"] == target
+    assert result["playtime_active"] is (target == "Powersave")
+    assert result["method"] == power.METHOD_STEAMOSCTL
     assert result["profile_before"] == ("Balanced" if target == "Performance" else "Performance")
     assert result["changed"] is True
     assert result["available_profiles"] == ["Balanced", "Performance", "Powersave"]
+    assert "only hardware clock caps" in result["note"]
     set_calls = [call for call in fake_ctl.calls if len(call) > 1 and call[1] == SET_PROFILE]
     assert set_calls[-1][2] == target
 
@@ -222,20 +258,23 @@ def test_missing_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(power.subprocess, "run", boom)
     result = power.performance_mode()
-    assert result == {"ok": False, "error": "steamosctl not found"}
+    assert result["ok"] is False
+    assert result["error"] == "steamosctl not found"
     assert called == []
 
 
 def test_file_not_found_from_subprocess(fake_ctl: FakeSteamOSCtl) -> None:
     fake_ctl.raise_missing = True
     result = power.performance_mode()
-    assert result == {"ok": False, "error": "steamosctl not found"}
+    assert result["ok"] is False
+    assert result["error"] == "steamosctl not found"
 
 
 def test_timeout(fake_ctl: FakeSteamOSCtl) -> None:
     fake_ctl.raise_timeout = True
     result = power.performance_mode("performance")
-    assert result == {"ok": False, "error": "steamosctl timed out"}
+    assert result["ok"] is False
+    assert result["error"] == "steamosctl timed out"
 
 
 def test_nonzero_exit(fake_ctl: FakeSteamOSCtl) -> None:
@@ -362,3 +401,268 @@ def test_tools_mutation_auto_bubble(
     finally:
         tools.set_client(None)
         daemon.stop()
+
+
+def test_protobuf_field_22010_matches_oem_base64() -> None:
+    assert encode_profile_setting_b64("Powersave") == POWERSAVE_B64
+    assert encode_profile_setting_b64("Performance") == PERFORMANCE_B64
+    powersave = encode_profile_setting("Powersave")
+    performance = encode_profile_setting("Performance")
+    assert decode_profile_field(powersave) == "Powersave"
+    assert decode_profile_field(performance) == "Performance"
+    assert decode_profile_setting_b64(POWERSAVE_B64) == "Powersave"
+    assert decode_profile_setting_b64(PERFORMANCE_B64) == "Performance"
+    tag, offset = decode_varint(powersave, 0)
+    assert tag == (PROFILE_FIELD << 3) | 2
+    length, payload_at = decode_varint(powersave, offset)
+    assert powersave[payload_at : payload_at + length] == b"Powersave"
+
+
+def test_protobuf_roundtrip_balanced_and_custom() -> None:
+    for name in ("Balanced", "CustomProfile"):
+        encoded = encode_profile_setting_b64(name)
+        assert decode_profile_setting_b64(encoded) == name
+
+
+def test_extract_profile_from_settings_array() -> None:
+    assert extract_profile_from_settings([POWERSAVE_B64]) == "Powersave"
+    assert extract_profile_from_settings({"settings": [PERFORMANCE_B64]}) == "Performance"
+    assert extract_profile_from_settings({"ok": True, "settings": [POWERSAVE_B64]}) == "Powersave"
+    assert extract_profile_from_settings({"22010": "Powersave"}) == "Powersave"
+    assert extract_profile_from_settings(["playtime"]) == "playtime"
+    assert extract_profile_from_settings({"ok": True, "error": "missing"}) is None
+
+
+def _write_clocks(
+    tmp_path: Path,
+    cpu: dict[int, int],
+    gpu: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "cpufreq"
+    for policy, value in cpu.items():
+        policy_dir = root / f"policy{policy}"
+        policy_dir.mkdir(parents=True, exist_ok=True)
+        (policy_dir / "scaling_max_freq").write_text(f"{value}\n", encoding="utf-8")
+    monkeypatch.setattr(power, "CPUFREQ_ROOT", root)
+    gpu_path = tmp_path / "gpu" / "max_freq"
+    if gpu is not None:
+        gpu_path.parent.mkdir(parents=True, exist_ok=True)
+        gpu_path.write_text(f"{gpu}\n", encoding="utf-8")
+    monkeypatch.setattr(power, "GPU_MAX_FREQ", gpu_path)
+
+
+def test_infer_hardware_profile_from_sysfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    table = power.load_clock_table(FIXTURES / "steam-frame.toml")
+    assert table["Powersave"]["cpu"][0] == 2_035_200
+    assert table["Powersave"]["gpu"] == 629_000_000
+    assert table["Balanced"]["cpu"][2] == 2_515_200
+    assert table["Balanced"]["cpu"][7] == 2_553_600
+    assert table["Performance"]["cpu"][2] == 3_148_800
+
+    _write_clocks(
+        tmp_path,
+        {0: 2_035_200, 2: 2_035_200, 5: 2_035_200, 7: 2_035_200},
+        629_000_000,
+        monkeypatch,
+    )
+    clocks = power.read_hardware_clocks(table=table)
+    assert power.infer_hardware_profile(clocks, table) == "Powersave"
+
+    _write_clocks(
+        tmp_path,
+        {0: 2_265_600, 2: 2_515_200, 5: 2_515_200, 7: 2_553_600},
+        903_000_000,
+        monkeypatch,
+    )
+    clocks = power.read_hardware_clocks(table=table)
+    assert power.infer_hardware_profile(clocks, table) == "Balanced"
+
+    _write_clocks(
+        tmp_path,
+        {0: 2_265_600, 2: 3_148_800, 5: 2_956_800, 7: 3_052_800},
+        903_000_000,
+        monkeypatch,
+    )
+    clocks = power.read_hardware_clocks(table=table)
+    assert power.infer_hardware_profile(clocks, table) == "Performance"
+
+
+def test_read_prefers_vrsettings_and_clocks_over_steamosctl(
+    fake_ctl: FakeSteamOSCtl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_ctl.current = "Performance"
+    settings = tmp_path / "xdg" / "openvr" / "config" / "steamvr.vrsettings"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"steamvr": {"performanceProfile": "Powersave"}}),
+        encoding="utf-8",
+    )
+    _write_clocks(
+        tmp_path,
+        {0: 2_035_200, 2: 2_035_200, 5: 2_035_200, 7: 2_035_200},
+        629_000_000,
+        monkeypatch,
+    )
+    monkeypatch.setattr(power, "DEVICE_TOML", FIXTURES / "steam-frame.toml")
+    result = power.performance_mode()
+    assert result["ok"] is True
+    assert result["profile"] == "Powersave"
+    assert result["playtime_active"] is True
+    assert result["method"] == power.METHOD_VRSETTINGS
+    assert result["hardware_profile"] == "Powersave"
+    assert result["vrsettings_profile"] == "Powersave"
+    assert result["clocks"]["gpu"] == 629_000_000
+    assert GET_PROFILE not in [call[1] for call in fake_ctl.calls]
+
+
+def test_read_hardware_clocks_when_vrsettings_missing(
+    fake_ctl: FakeSteamOSCtl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_ctl.current = "Performance"
+    _write_clocks(
+        tmp_path,
+        {0: 2_265_600, 2: 2_515_200, 5: 2_515_200, 7: 2_553_600},
+        903_000_000,
+        monkeypatch,
+    )
+    monkeypatch.setattr(power, "DEVICE_TOML", FIXTURES / "steam-frame.toml")
+    result = power.performance_mode()
+    assert result["ok"] is True
+    assert result["profile"] == "Balanced"
+    assert result["method"] == power.METHOD_HARDWARE
+    assert result["hardware_profile"] == "Balanced"
+    assert GET_PROFILE not in [call[1] for call in fake_ctl.calls]
+
+
+def test_vrsettings_playtime_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = tmp_path / "xdg" / "openvr" / "config" / "steamvr.vrsettings"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"steamvr": {"performanceProfile": "playtime"}}),
+        encoding="utf-8",
+    )
+    assert power.read_vrsettings_profile() == "Powersave"
+
+
+class MockSteamCef(MockCDPServer):
+    """Loopback Steam CEF /json SharedJSContext + SetSetting / settings callback."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.profile = "Performance"
+
+    def _json_pages(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "title": "SharedJSContext",
+                "url": "https://steamloopback.host/library",
+                "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/shared",
+            }
+        ]
+
+    def _eval(self, expression: str) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        last_paren = expression.rfind("(")
+        if last_paren >= 0 and expression.endswith(")"):
+            try:
+                payload = json.loads(expression[last_paren + 1 : -1])
+            except json.JSONDecodeError:
+                payload = {}
+        self.payloads.append(payload)
+        if "SetSetting" in expression:
+            name = decode_profile_setting_b64(str(payload.get("payload") or ""))
+            if not name:
+                return {"ok": False, "error": "invalid payload"}
+            self.profile = name
+            return {"ok": True}
+        if "RegisterForSettingsArrayChanges" in expression:
+            return {"ok": True, "settings": [encode_profile_setting_b64(self.profile)]}
+        return {"ok": False, "error": "unexpected expression"}
+
+
+@pytest.fixture
+def mock_steam_cef(monkeypatch: pytest.MonkeyPatch):
+    server = MockSteamCef()
+    server.start()
+    monkeypatch.setenv(steam_cef.ENV_PORT, str(server.port))
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def test_steam_cef_shared_js_context_set_and_get(
+    mock_steam_cef: MockSteamCef, fake_ctl: FakeSteamOSCtl
+) -> None:
+    mock_steam_cef.profile = "Performance"
+    result = power.performance_mode("playtime")
+    assert result["ok"] is True
+    assert result["profile"] == "Powersave"
+    assert result["playtime_active"] is True
+    assert result["method"] == power.METHOD_STEAM_CEF
+    assert result["profile_before"] == "Performance"
+    assert result["changed"] is True
+    assert "note" not in result
+    assert not any(call[1] == SET_PROFILE for call in fake_ctl.calls)
+    set_evals = [expr for expr in mock_steam_cef.evaluated if "SetSetting" in expr]
+    assert set_evals
+    assert POWERSAVE_B64 in set_evals[-1]
+    assert mock_steam_cef.profile == "Powersave"
+
+    read = power.performance_mode()
+    assert read["ok"] is True
+    assert read["profile"] == "Powersave"
+    assert read["method"] == power.METHOD_STEAM_CEF
+    assert GET_PROFILE not in [call[1] for call in fake_ctl.calls]
+
+
+def test_steam_cef_performance_payload(
+    mock_steam_cef: MockSteamCef, fake_ctl: FakeSteamOSCtl
+) -> None:
+    mock_steam_cef.profile = "Powersave"
+    result = power.performance_mode("Performance")
+    assert result["ok"] is True
+    assert result["profile"] == "Performance"
+    assert result["playtime_active"] is False
+    assert result["method"] == power.METHOD_STEAM_CEF
+    set_evals = [expr for expr in mock_steam_cef.evaluated if "SetSetting" in expr]
+    assert PERFORMANCE_B64 in set_evals[-1]
+    assert not any(call[1] == SET_PROFILE for call in fake_ctl.calls)
+
+
+def test_balanced_skips_cef_and_uses_steamosctl(
+    mock_steam_cef: MockSteamCef, fake_ctl: FakeSteamOSCtl
+) -> None:
+    fake_ctl.current = "Performance"
+    result = power.performance_mode("balanced")
+    assert result["ok"] is True
+    assert result["profile"] == "Balanced"
+    assert result["method"] == power.METHOD_STEAMOSCTL
+    assert "only hardware clock caps" in result["note"]
+    assert any(call[1] == SET_PROFILE and call[2] == "Balanced" for call in fake_ctl.calls)
+    assert not any("SetSetting" in expr for expr in mock_steam_cef.evaluated)
+
+
+def test_cef_unreachable_falls_back_to_steamosctl(fake_ctl: FakeSteamOSCtl) -> None:
+    fake_ctl.current = "Performance"
+    result = power.performance_mode("powersave")
+    assert result["ok"] is True
+    assert result["profile"] == "Powersave"
+    assert result["method"] == power.METHOD_STEAMOSCTL
+    assert "only hardware clock caps" in result["note"]
+    assert any(call[1] == SET_PROFILE and call[2] == "Powersave" for call in fake_ctl.calls)
+
+
+def test_get_shared_js_context_ws_url(mock_steam_cef: MockSteamCef) -> None:
+    ws = steam_cef.get_shared_js_context_ws_url()
+    assert ws is not None
+    assert "shared" in ws
+    assert steam_cef.is_reachable() is True
+
+
+def test_hardcoded_clocks_match_fixture_toml() -> None:
+    table = power.load_clock_table(FIXTURES / "steam-frame.toml")
+    for name in ("Powersave", "Balanced", "Performance"):
+        assert table[name]["cpu"] == power.STEAM_FRAME_CLOCKS[name]["cpu"]
+    assert table["Powersave"]["gpu"] == power.STEAM_FRAME_CLOCKS["Powersave"]["gpu"]

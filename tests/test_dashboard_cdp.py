@@ -144,19 +144,8 @@ class MockCDPServer:
                 if ":" in line:
                     name, value = line.split(":", 1)
                     headers[name.strip().lower()] = value.strip()
-            if first.startswith("GET /json/list"):
-                pages = [
-                    {
-                        "url": "http://127.0.0.1/other.html",
-                        "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/other",
-                    },
-                    {
-                        "description": "",
-                        "title": "vrwebui_dashboard",
-                        "url": f"http://127.0.0.1:{self.port}/dashboard/systemui.html",
-                        "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/systemui",
-                    },
-                ]
+            if first.startswith("GET /json"):
+                pages = self._json_pages()
                 body = json.dumps(pages).encode("utf-8")
                 conn.sendall(
                     b"HTTP/1.1 200 OK\r\n"
@@ -185,6 +174,20 @@ class MockCDPServer:
                 conn.close()
             except OSError:
                 pass
+
+    def _json_pages(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "url": "http://127.0.0.1/other.html",
+                "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/other",
+            },
+            {
+                "description": "",
+                "title": "vrwebui_dashboard",
+                "url": f"http://127.0.0.1:{self.port}/dashboard/systemui.html",
+                "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/systemui",
+            },
+        ]
 
     def _ws_loop(self, conn: socket.socket) -> None:
         while not self._stop.is_set():
