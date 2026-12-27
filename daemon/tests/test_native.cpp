@@ -1977,6 +1977,8 @@ static void test_cursor_bubbles() {
   CHECK(stack_items[0].at("text").as_string() == "stack 1");
   CHECK(stack_items[2].at("text").as_string() == "stack 3");
 
+  scene.tick(0.016f);  // bubble overlay is created on the tick after cursor_bubble
+  stacked = scene.spatial_state();
   bool saw_bubble_overlay = false;
   for (const auto& o : stacked.at("overlays").items()) {
     if (o.at("key").as_string() == "steam.frame.mcp.cursor_bubbles") {
@@ -2152,6 +2154,11 @@ static void test_overlay_dirty_flags() {
   bubble.set("text", sf::Json("hello"));
   CHECK(scene.cursor_bubble(bubble).at("ok").as_bool());
   sf::MockVrStats bubbled;
+  CHECK(sf::mock_vr_stats(backend.get(), &bubbled));
+  // cursor_bubble only enqueues; raster + upload happen on the next tick.
+  CHECK(bubbled.overlay_texture_uploads == 0);
+  CHECK(bubbled.overlay_creates == 0);
+  scene.tick(0.016f);
   CHECK(sf::mock_vr_stats(backend.get(), &bubbled));
   CHECK(bubbled.overlay_texture_uploads == 1);
   CHECK(bubbled.overlay_creates == 1);
@@ -2932,6 +2939,43 @@ static void test_analog_grip_gesture_grab() {
   std::filesystem::remove_all(cfg, grip_ec);
 }
 
+static void test_cursor_bubble_defers_raster_to_tick() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  scene.tick(0.016f);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  sf::Json bubble = sf::Json::object();
+  bubble.set("kind", sf::Json("thought"));
+  bubble.set("text", sf::Json("in flight"));
+  sf::Json queued = scene.cursor_bubble(bubble);
+  CHECK(queued.at("ok").as_bool());
+  CHECK(queued.at("active_count").as_int() == 1);
+  sf::MockVrStats before_tick;
+  CHECK(sf::mock_vr_stats(backend.get(), &before_tick));
+  CHECK(before_tick.overlay_texture_uploads == 0);
+  CHECK(before_tick.overlay_creates == 0);
+  CHECK(overlay_by_key(scene.spatial_state(), "steam.frame.mcp.cursor_bubbles") == nullptr);
+
+  scene.tick(0.016f);
+  sf::MockVrStats after_tick;
+  CHECK(sf::mock_vr_stats(backend.get(), &after_tick));
+  // Bubble texture + the woken cursor texture.
+  CHECK(after_tick.overlay_texture_uploads >= 1);
+  CHECK(after_tick.overlay_creates >= 1);
+  sf::Json state = scene.spatial_state();
+  const sf::Json* ov = overlay_by_key(state, "steam.frame.mcp.cursor_bubbles");
+  CHECK(ov != nullptr);
+  if (ov) CHECK(ov->at("visible").as_bool());
+  CHECK(state.at("cursor").at("visible").as_bool());
+  CHECK(state.at("cursor_bubbles").at("visible").as_bool());
+  CHECK(state.at("cursor_bubbles").at("count").as_int() == 1);
+
+  backend->shutdown();
+}
+
 static void test_bubble_never_shows_without_cursor() {
   auto backend = sf::make_mock_backend();
   std::string err;
@@ -2952,8 +2996,8 @@ static void test_bubble_never_shows_without_cursor() {
   bubble.set("text", sf::Json("hello there"));
   sf::Json shown = scene.cursor_bubble(bubble);
   CHECK(shown.at("ok").as_bool());
-  CHECK(shown.at("visible").as_bool());
   CHECK(shown.at("active_count").as_int() == 1);
+  scene.tick(0.016f);  // deferred bubble presentation + cursor wake
 
   sf::Json after = scene.spatial_state();
   CHECK(after.at("cursor").at("visible").as_bool());
@@ -3014,6 +3058,7 @@ static void test_bubble_never_shows_without_cursor() {
   sf::Json again = sf::Json::object();
   again.set("kind", sf::Json("typing"));
   CHECK(scene.cursor_bubble(again).at("ok").as_bool());
+  scene.tick(0.016f);
   sf::Json revived = scene.spatial_state();
   CHECK(revived.at("cursor").at("visible").as_bool());
   CHECK(revived.at("cursor_bubbles").at("visible").as_bool());
@@ -3894,6 +3939,7 @@ int main() {
   test_cursor_bubbles();
   test_idle_ticks_skip_shm_allocating_calls();
   test_overlay_dirty_flags();
+  test_cursor_bubble_defers_raster_to_tick();
   test_bubble_never_shows_without_cursor();
   test_ray_trigger_model_and_cursor_drag();
   test_cursor_always_on_top_and_laser_drag();

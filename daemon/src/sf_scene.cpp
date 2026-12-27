@@ -910,18 +910,11 @@ Json Scene::cursor_bubble(const Json& params) {
     ttl = requested;
   }
   push_bubble(std::move(text), kind, ttl);
-  std::string err;
-  if (!ensure_bubbles(&err)) {
-    Json r = bubbles_result(false, err);
-    r.set("ok", Json(false));
-    return r;
-  }
+  // Raster + texture upload (~20 ms) is deferred to the next tick_bubbles(), which
+  // runs as soon as this client disconnects, so the reply returns immediately.
   const float remaining = bubbles_.back().ttl_s -
                           std::chrono::duration<float>(scene_clock() - bubbles_.back().created_at).count();
   bubble_alpha_ = bubble_fade_alpha(remaining);
-  const PoseSample hmd = backend_->hmd_pose();
-  ensure_cursor_for_bubbles(hmd);
-  apply_bubble_pose(1.f, hmd);
   return bubbles_result(true);
 }
 
