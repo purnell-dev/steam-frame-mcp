@@ -25,6 +25,7 @@ from steam_frame_mcp.dashboard_cdp import (
     parent_js_scale_guard,
     ws_accept_key,
 )
+from steam_frame_mcp.parsers import OverlayInfo
 from steam_frame_mcp.server import mcp
 
 DESKTOP_KEY = "gamescope.gamescope-0.window.2"
@@ -733,8 +734,8 @@ def _stub_launch(monkeypatch, listed, keys) -> list[tuple[str, str]]:
         keys.append(SPAWNED_KEY)
         return FakeProc()
 
-    monkeypatch.setattr(windows, "list_windows", lambda: list(listed))
-    monkeypatch.setattr(windows, "_overlay_keys", lambda: list(keys))
+    monkeypatch.setattr(windows, "list_windows", lambda *_a, **_k: list(listed))
+    monkeypatch.setattr(windows, "live_overlays", lambda *_a, **_k: [OverlayInfo(key=key) for key in keys])
     monkeypatch.setattr(windows.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(
         windows,

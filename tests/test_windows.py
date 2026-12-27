@@ -125,8 +125,8 @@ def test_launch_docks_only_new_window_overlay(monkeypatch) -> None:
         keys.append(spawned)
         return FakeProc()
 
-    monkeypatch.setattr(windows, "list_windows", lambda: list(listed))
-    monkeypatch.setattr(windows, "_overlay_keys", lambda: list(keys))
+    monkeypatch.setattr(windows, "list_windows", lambda *_a, **_k: list(listed))
+    monkeypatch.setattr(windows, "live_overlays", lambda *_a, **_k: [OverlayInfo(key=key) for key in keys])
     monkeypatch.setattr(windows.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(
         windows,
@@ -156,8 +156,8 @@ def test_launch_dashboard_location_skips_dock(monkeypatch) -> None:
         keys.append(spawned)
         return FakeProc()
 
-    monkeypatch.setattr(windows, "list_windows", lambda: list(listed))
-    monkeypatch.setattr(windows, "_overlay_keys", lambda: list(keys))
+    monkeypatch.setattr(windows, "list_windows", lambda *_a, **_k: list(listed))
+    monkeypatch.setattr(windows, "live_overlays", lambda *_a, **_k: [OverlayInfo(key=key) for key in keys])
     monkeypatch.setattr(windows.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(
         windows,
@@ -219,7 +219,7 @@ def test_list_windows_matches_live_connector_overlays(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "steam_frame_mcp.windows.live_overlays",
-        lambda: [
+        lambda *_a, **_k: [
             OverlayInfo(key="gamescope.gamescope-0.window.52", name="Example App"),
             OverlayInfo(key="valve.steam.gamepadui.main", name="Steam"),
         ],
@@ -243,6 +243,6 @@ def test_list_windows_sets_overlay_key_none_without_match(monkeypatch) -> None:
         "steam_frame_mcp.windows.xprop_window",
         lambda window_id: {"_NET_WM_NAME": f"Window {window_id}"},
     )
-    monkeypatch.setattr("steam_frame_mcp.windows.live_overlays", lambda: [])
+    monkeypatch.setattr("steam_frame_mcp.windows.live_overlays", lambda *_a, **_k: [])
     found = list_windows()
     assert [item["overlay_key"] for item in found] == [None, None]

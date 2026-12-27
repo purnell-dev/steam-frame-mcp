@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
+import ctypes.util
 import math
 import os
 import signal
@@ -21,9 +23,84 @@ def _png_chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
 
+class _PngImage(ctypes.Structure):
+    """libpng simplified-API png_image (stable layout since libpng 1.6)."""
+
+    _fields_ = [
+        ("opaque", ctypes.c_void_p),
+        ("version", ctypes.c_uint32),
+        ("width", ctypes.c_uint32),
+        ("height", ctypes.c_uint32),
+        ("format", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("colormap_entries", ctypes.c_uint32),
+        ("warning_or_error", ctypes.c_uint32),
+        ("message", ctypes.c_char * 64),
+    ]
+
+
+def _load_libpng() -> Any:
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("png16") or "libpng16.so.16")
+        lib.png_image_begin_read_from_memory.argtypes = [
+            ctypes.POINTER(_PngImage),
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+        ]
+        lib.png_image_begin_read_from_memory.restype = ctypes.c_int
+        lib.png_image_finish_read.argtypes = [
+            ctypes.POINTER(_PngImage),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int32,
+            ctypes.c_void_p,
+        ]
+        lib.png_image_finish_read.restype = ctypes.c_int
+        lib.png_image_free.argtypes = [ctypes.POINTER(_PngImage)]
+        lib.png_image_free.restype = None
+    except (OSError, AttributeError):
+        return None
+    return lib
+
+
+_LIBPNG = _load_libpng()
+_PNG_FORMAT_RGBA = 0x03
+
+
+def _read_png_rgba_libpng(data: bytes) -> tuple[int, int, bytes] | None:
+    """Decode via the system libpng (C speed). None means fall back to the Python decoder."""
+    if _LIBPNG is None:
+        return None
+    image = _PngImage()
+    image.version = 1
+    if not _LIBPNG.png_image_begin_read_from_memory(ctypes.byref(image), data, len(data)):
+        _LIBPNG.png_image_free(ctypes.byref(image))
+        return None
+    image.format = _PNG_FORMAT_RGBA
+    buf = ctypes.create_string_buffer(image.width * image.height * 4)
+    ok = _LIBPNG.png_image_finish_read(ctypes.byref(image), None, buf, 0, None)
+    width, height = int(image.width), int(image.height)
+    _LIBPNG.png_image_free(ctypes.byref(image))
+    if not ok:
+        return None
+    return width, height, buf.raw
+
+
+def _python_decoder_supports(data: bytes) -> bool:
+    """True for the 8-bit non-interlaced gray/gray+alpha/RGB/RGBA PNGs read_png_rgba accepts."""
+    if len(data) < 29 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return False
+    bit_depth, color_type, interlace = data[24], data[25], data[28]
+    return bit_depth == 8 and not interlace and color_type in (0, 2, 4, 6)
+
+
 def read_png_rgba(path: Path) -> tuple[int, int, bytes]:
     """Decode an 8-bit non-interlaced RGB/RGBA/gray PNG into packed RGBA."""
     data = Path(path).read_bytes()
+    if _python_decoder_supports(data):
+        fast = _read_png_rgba_libpng(data)
+        if fast is not None:
+            return fast
     if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a png")
     pos = 8
@@ -116,29 +193,11 @@ def png_is_blank(path: Path, threshold: int = 10) -> bool:
         return True
     if width <= 0 or height <= 0:
         return True
-    r0, g0, b0 = rgba[0], rgba[1], rgba[2]
-    rmin = rmax = r0
-    gmin = gmax = g0
-    bmin = bmax = b0
-    n = width * height
-    for i in range(n):
-        off = i * 4
-        r, g, b = rgba[off], rgba[off + 1], rgba[off + 2]
-        if r < rmin:
-            rmin = r
-        elif r > rmax:
-            rmax = r
-        if g < gmin:
-            gmin = g
-        elif g > gmax:
-            gmax = g
-        if b < bmin:
-            bmin = b
-        elif b > bmax:
-            bmax = b
-        if (rmax - rmin) > threshold or (gmax - gmin) > threshold or (bmax - bmin) > threshold:
-            return False
-    return True
+    ranges = []
+    for channel in range(3):
+        values = set(rgba[channel::4])
+        ranges.append(max(values) - min(values))
+    return all(span <= threshold for span in ranges)
 
 
 def downscale_rgba(rgba: bytes, width: int, height: int, max_width: int) -> tuple[int, int, bytes]:
@@ -225,7 +284,7 @@ def default_capture_path() -> Path:
 def wait_for_png(
     path: Path,
     timeout_s: float = 3.0,
-    interval_s: float = 0.1,
+    interval_s: float = 0.025,
 ) -> bool:
     """Poll until a PNG exists and has a stable non-empty size (gamescopectl writes async)."""
     deadline = time.time() + timeout_s

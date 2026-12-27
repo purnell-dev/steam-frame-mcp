@@ -44,7 +44,7 @@ DOCK_LOCATIONS = (DOCK_WORLD, DOCK_LEFT, DOCK_RIGHT, DOCK_DASHBOARD)
 # systemui docking.location enum for a window floating in World.
 WORLD_DOCK_ENUM = 4
 FLOAT_WAIT_S = 2.0
-FLOAT_POLL_S = 0.15
+FLOAT_POLL_S = 0.04
 
 DOCK_ALIASES = {
     "undock": DOCK_WORLD,
@@ -76,39 +76,76 @@ class LaunchResult:
     placement_warning: str | None = None
 
 
-def live_overlays() -> list[OverlayInfo]:
-    overlays: list[OverlayInfo] = []
+def _vrcmd_overlays() -> list[OverlayInfo]:
+    """Fresh overlay listing from `vrcmd --overlays` (includes overlay names)."""
     vrcmd = vrcmd_path()
-    if vrcmd:
-        proc = run_cmd([vrcmd, "--overlays"], env=vrcmd_lib_env(), timeout_s=8.0)
-        if proc.returncode == 0:
-            overlays = parse_vrcmd_overlays(proc.stdout)
-    names_missing = any(not item.name for item in overlays)
-    if names_missing or not overlays:
-        try:
-            state = DaemonClient().call("get_spatial_state")
-        except DaemonError:
-            state = {}
-        by_key = {item.key: item for item in overlays}
-        for raw in state.get("overlays") or []:
-            key = str(raw.get("key") or "")
-            if not key:
-                continue
-            name = str(raw.get("name") or "")
-            if key in by_key:
-                if not by_key[key].name and name:
-                    by_key[key].name = name
-            else:
-                overlays.append(OverlayInfo(key=key, name=name, visible=bool(raw.get("visible"))))
-                by_key[key] = overlays[-1]
+    if not vrcmd:
+        return []
+    proc = run_cmd([vrcmd, "--overlays"], env=vrcmd_lib_env(), timeout_s=8.0)
+    if proc.returncode != 0:
+        return []
+    return parse_vrcmd_overlays(proc.stdout)
+
+
+def daemon_overlays(state: Mapping[str, Any] | None) -> list[OverlayInfo] | None:
+    """Overlay list from a daemon get_spatial_state result, or None if absent."""
+    if not isinstance(state, Mapping) or not isinstance(state.get("overlays"), list):
+        return None
+    overlays: list[OverlayInfo] = []
+    for raw in state["overlays"]:
+        if not isinstance(raw, Mapping):
+            continue
+        key = str(raw.get("key") or "")
+        if not key:
+            continue
+        flags = raw.get("flags")
+        width_m = raw.get("width_m")
+        overlays.append(
+            OverlayInfo(
+                key=key,
+                name=str(raw.get("name") or ""),
+                visible=bool(raw.get("visible")),
+                flags=flags if isinstance(flags, int) else 0,
+                width_m=float(width_m) if isinstance(width_m, (int, float)) else None,
+            )
+        )
     return overlays
 
 
-def _overlay_keys() -> list[str]:
-    return [item.key for item in live_overlays()]
+def live_overlays(
+    prefer_daemon: bool = True,
+    state: Mapping[str, Any] | None = None,
+) -> list[OverlayInfo]:
+    """Live overlays, preferring frame-vr-daemon (~1 ms) over spawning vrcmd (~35 ms).
+
+    The daemon refreshes its external overlay-key list from `vrcmd --overlays` at
+    most every 10 s, so a brand-new overlay can be missing there briefly. Callers
+    that wait for a newly created overlay (launch_floating_app) pass
+    prefer_daemon=False. ``state`` reuses an already-fetched daemon state.
+    """
+    if prefer_daemon:
+        overlays = daemon_overlays(state if state is not None else _spatial_state())
+        if overlays:
+            return overlays
+    overlays = _vrcmd_overlays()
+    names_missing = any(not item.name for item in overlays)
+    if names_missing or not overlays:
+        by_key = {item.key: item for item in overlays}
+        for item in daemon_overlays(_spatial_state()) or []:
+            if item.key in by_key:
+                if not by_key[item.key].name and item.name:
+                    by_key[item.key].name = item.name
+            else:
+                overlays.append(item)
+                by_key[item.key] = item
+    return overlays
 
 
-def list_windows() -> list[dict[str, Any]]:
+def list_windows(
+    overlays: list[OverlayInfo] | None = None,
+    *,
+    prefer_daemon: bool = True,
+) -> list[dict[str, Any]]:
     root = xprop_root(
         "GAMESCOPE_FOCUSABLE_WINDOWS",
         "GAMESCOPE_FOCUSED_WINDOW",
@@ -131,7 +168,9 @@ def list_windows() -> list[dict[str, Any]]:
             window.window_type = window_type
         if window.pid is None and isinstance(meta.get("_NET_WM_PID"), int):
             window.pid = meta["_NET_WM_PID"]
-    match_windows_to_overlays(windows, overlays=live_overlays())
+    if overlays is None:
+        overlays = live_overlays(prefer_daemon=prefer_daemon)
+    match_windows_to_overlays(windows, overlays=overlays)
     result: list[dict[str, Any]] = []
     for window in windows:
         meta = metadata.get(window.window_id) or {}
@@ -305,11 +344,14 @@ def ensure_world_floating(
     port: int | None = None,
     wait_s: float = FLOAT_WAIT_S,
     poll_s: float = FLOAT_POLL_S,
+    dock: bool = True,
 ) -> dict[str, Any]:
     """Undock a dashboard-docked Gamescope window to World and wait for it to float.
 
     Returns {ok, already_floating, undocked}; ok is False when the window could
     not be floated (or CDP is unavailable, in which case ``hint`` is set).
+    Pass dock=False when the caller already issued the World undock; the window
+    is then only polled until it floats.
     """
     inspected = inspect_floating_window(overlay_key, port=port)
     if is_world_floating(inspected):
@@ -322,7 +364,7 @@ def ensure_world_floating(
             "error": inspected.get("error"),
             "hint": inspected["hint"],
         }
-    docked = dock_overlay(overlay_key, DOCK_WORLD)
+    docked = dock_overlay(overlay_key, DOCK_WORLD) if dock else {"ok": True}
     if not docked.get("ok"):
         return {
             "ok": False,
@@ -356,8 +398,11 @@ def _new_window_overlay_keys(current_keys: Sequence[str], before_keys: set[str])
     ]
 
 
-def _snapshot_window_overlay_keys(windows: Sequence[dict[str, Any]]) -> set[str]:
-    keys = set(_overlay_keys())
+def _snapshot_window_overlay_keys(
+    windows: Sequence[dict[str, Any]],
+    overlays: Sequence[OverlayInfo],
+) -> set[str]:
+    keys = {item.key for item in overlays}
     for item in windows:
         key = item.get("overlay_key")
         if isinstance(key, str) and is_gamescope_window_overlay(key):
@@ -376,7 +421,7 @@ def _spatial_state() -> dict[str, Any]:
 def launch_floating_app(
     command: Sequence[str],
     timeout_s: float = 8.0,
-    poll_interval_s: float = 0.25,
+    poll_interval_s: float = 0.05,
     dock_location: str = DOCK_WORLD,
     position: str | None = None,
     x: float | None = None,
@@ -394,9 +439,11 @@ def launch_floating_app(
     env = os.environ.copy()
     env["DISPLAY"] = ":0"
     # Do not set or rewrite GAMESCOPE_* / STEAM_GAME properties.
-    before_windows = list_windows()
+    # One fresh vrcmd listing serves both the window match and the key snapshot.
+    before_overlays = live_overlays(prefer_daemon=False)
+    before_windows = list_windows(before_overlays)
     before_ids = {item["window_id"] for item in before_windows}
-    before_keys = _snapshot_window_overlay_keys(before_windows)
+    before_keys = _snapshot_window_overlay_keys(before_windows, before_overlays)
     before_state = _spatial_state()
     reference = pick_visible_gamescope_overlay(
         before_state, before_windows, relative_to=relative_to
@@ -420,11 +467,12 @@ def launch_floating_app(
     )
     if argv != list(command):
         result.notes.append("resolved via flatpak")
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        time.sleep(poll_interval_s)
-        overlay_keys = list(_overlay_keys())
-        windows = list_windows()
+    deadline = time.monotonic() + timeout_s
+    while True:
+        # Fresh vrcmd listing once per pass: the daemon key cache can lag new overlays.
+        overlays = live_overlays(prefer_daemon=False)
+        windows = list_windows(overlays)
+        overlay_keys = [item.key for item in overlays]
         for window in windows:
             key = window.get("overlay_key")
             if isinstance(key, str):
@@ -468,9 +516,11 @@ def launch_floating_app(
                         TRACKED_PIDS[proc.pid]["window_id"] = result.window_id
                         break
             break
-    else:
-        result.notes.append("window not detected before timeout")
-        return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            result.notes.append("window not detected before timeout")
+            return result
+        time.sleep(min(poll_interval_s, remaining))
 
     if result.overlay_key and loc != DOCK_DASHBOARD:
         dock = dock_overlay(result.overlay_key, loc)
@@ -542,7 +592,8 @@ def _apply_world_placement(
     rotation = pose.get("rotation")
     if rotation is None and reference is not None:
         rotation = overlay_rotation(reference)
-    floated = ensure_world_floating(overlay_key)
+    # launch_floating_app already undocked this overlay to World.
+    floated = ensure_world_floating(overlay_key, dock=not result.docked)
     if not floated.get("ok") and not floated.get("hint"):
         warning = str(floated.get("error") or "could not float window to world")
         result.placement_warning = warning

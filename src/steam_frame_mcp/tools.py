@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
 import shutil
 import time
 from collections.abc import Sequence
@@ -58,9 +60,8 @@ from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.kde_monitors import kde_monitors as kde_monitors_impl
 from steam_frame_mcp.model_convert import resolve_model_source
-from steam_frame_mcp.parsers import parse_vrcmd_overlays
+from steam_frame_mcp.parsers import OverlayInfo
 from steam_frame_mcp.power import performance_mode as performance_mode_impl
-from steam_frame_mcp.runtime import run_cmd, vrcmd_path
 from steam_frame_mcp.settings import (
     resolve_auto_bubble,
     resolve_auto_cursor,
@@ -102,7 +103,9 @@ from steam_frame_mcp.window_follow import (
 from steam_frame_mcp.windows import (
     DOCK_DASHBOARD,
     _spatial_state,
+    daemon_overlays,
     ensure_world_floating,
+    live_overlays,
     normalize_dock_location,
 )
 from steam_frame_mcp.windows import close_window as close_window_impl
@@ -406,24 +409,32 @@ def performance_mode(mode: str | None = None, status: str | None = None) -> dict
     return result
 
 
+def _overlay_rows(overlays: Sequence[OverlayInfo], *, pixel_size: bool) -> list[dict[str, Any]]:
+    return [
+        {
+            "key": item.key,
+            "visible": item.visible,
+            "width_px": item.width_px if pixel_size else None,
+            "height_px": item.height_px if pixel_size else None,
+            "flags": item.flags,
+            "width_m": item.width_m,
+        }
+        for item in overlays
+    ]
+
+
 def get_spatial_state() -> dict[str, Any]:
     state = _daemon_call("get_spatial_state")
-    windows = list_windows_impl()
-    vrcmd = vrcmd_path()
-    overlays_cli: list[dict[str, Any]] = []
-    if vrcmd:
-        proc = run_cmd([vrcmd, "--overlays"], timeout_s=8.0)
-        overlays_cli = [
-            {
-                "key": item.key,
-                "visible": item.visible,
-                "width_px": item.width_px,
-                "height_px": item.height_px,
-                "flags": item.flags,
-                "width_m": item.width_m,
-            }
-            for item in parse_vrcmd_overlays(proc.stdout)
-        ]
+    # Reuse the daemon's overlay list (one daemon call, no vrcmd spawn). The daemon
+    # does not report pixel sizes, so width_px/height_px are None on that path.
+    daemon_list = daemon_overlays(state)
+    if daemon_list:
+        windows = list_windows_impl(daemon_list)
+        overlays_cli = _overlay_rows(daemon_list, pixel_size=False)
+    else:
+        fresh = live_overlays(prefer_daemon=False)
+        windows = list_windows_impl(fresh)
+        overlays_cli = _overlay_rows(fresh, pixel_size=True)
     if "error" in state and not state.get("overlays"):
         state = {"ok": False, "error": state.get("error"), "overlays": []}
     state["controllers"] = normalize_controllers(state.get("controllers"))
@@ -972,10 +983,11 @@ def _try_headset_view(out: Path, notes: list[str]) -> dict[str, Any] | None:
 async def _try_v4l2(out: Path, notes: list[str], video_device: str) -> dict[str, Any] | None:
     v4l2 = await capture_v4l2_png(video_device=video_device, path=out)
     notes.extend(list(v4l2.get("notes") or []))
-    if v4l2.get("ok") and not png_is_blank(out):
+    blank = await asyncio.to_thread(png_is_blank, out) if v4l2.get("ok") else False
+    if v4l2.get("ok") and not blank:
         v4l2.setdefault("source", "v4l2")
         return v4l2
-    if v4l2.get("ok") and png_is_blank(out):
+    if v4l2.get("ok") and blank:
         notes.append("v4l2 frame is blank")
     return None
 
@@ -995,9 +1007,11 @@ async def _capture_mr_source(
     )
     for method in order:
         if method == "vr_screenshot":
-            got = _try_vr_screenshot(out, notes, keep_stereo=keep_stereo)
+            got = await asyncio.to_thread(
+                _try_vr_screenshot, out, notes, keep_stereo=keep_stereo
+            )
         elif method == "headset_view":
-            got = _try_headset_view(out, notes)
+            got = await asyncio.to_thread(_try_headset_view, out, notes)
         else:
             got = await _try_v4l2(out, notes, video_device)
         if got:
@@ -1061,7 +1075,7 @@ async def capture_fov(
     out = Path(path) if path else default_fov_path()
     out.parent.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
-    state = _daemon_call("get_spatial_state")
+    state = await asyncio.to_thread(_daemon_call, "get_spatial_state")
     if state.get("error"):
         notes.append(str(state.get("error")))
     hmd = state.get("hmd") if isinstance(state.get("hmd"), dict) else {}
@@ -1103,7 +1117,7 @@ async def capture_fov(
         return payload
 
     try:
-        width, height, _rgba = read_png_rgba(out)
+        width, height, _rgba = await asyncio.to_thread(read_png_rgba, out)
     except (OSError, ValueError) as exc:
         return {
             "ok": False,
@@ -1160,13 +1174,16 @@ async def capture_fov(
 
     crop_path = None
     if annotate_laser and laser_2d:
-        ann = annotate_fov_png(
-            out,
-            out,
-            laser_2d,
-            origin_2d=origin_2d,
-            draw_ray=True,
-            include_crop=include_crop,
+        ann = await asyncio.to_thread(
+            functools.partial(
+                annotate_fov_png,
+                out,
+                out,
+                laser_2d,
+                origin_2d=origin_2d,
+                draw_ray=True,
+                include_crop=include_crop,
+            )
         )
         crop_path = ann.get("crop_path")
 
@@ -1178,14 +1195,16 @@ async def capture_fov(
         else:
             depth_pixel = ((width - 1) / 2.0, (height - 1) / 2.0)
         proj = projection if isinstance(projection, dict) else None
-        depth = measure_stereo_depth(stereo_path, pixel=depth_pixel, projection=proj)
+        depth = await asyncio.to_thread(
+            measure_stereo_depth, stereo_path, pixel=depth_pixel, projection=proj
+        )
         unlink_quiet(stereo_path)
     elif stereo_path:
         unlink_quiet(stereo_path)
 
     src_w, src_h = width, height
     if max_width and width > max_width:
-        width, height = maybe_downscale_png(out, max_width)
+        width, height = await asyncio.to_thread(maybe_downscale_png, out, max_width)
         laser_2d = scale_laser_2d(laser_2d, src_w, src_h, width, height)
 
     latency_ms = captured.get("latency_ms")
@@ -1294,7 +1313,7 @@ async def capture_spatial_snapshot(
         }
 
     try:
-        width, height, _rgba = read_png_rgba(preview)
+        width, height, _rgba = await asyncio.to_thread(read_png_rgba, preview)
     except (OSError, ValueError) as exc:
         shutil.rmtree(folder, ignore_errors=True)
         return {
@@ -1323,7 +1342,9 @@ async def capture_spatial_snapshot(
     if not isinstance(latency_ms, (int, float)):
         latency_ms = (time.monotonic() - t0) * 1000.0
 
-    snap = build_frozen_snapshot(
+    snap = await asyncio.to_thread(
+        functools.partial(
+            build_frozen_snapshot,
         snapshot_id=sid,
         source=source,
         preview_path=preview,
@@ -1335,6 +1356,7 @@ async def capture_spatial_snapshot(
         notes=notes,
         latency_ms=float(latency_ms),
         cache_depth_grid=True,
+        )
     )
     store.put(snap)
     payload = snap.public_dict()
