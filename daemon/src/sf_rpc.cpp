@@ -197,17 +197,27 @@ void RpcServer::handle_client(int fd) {
 }
 
 void RpcServer::serve_forever() {
+  // After serving a client, wait briefly for a follow-up request before ticking, so
+  // deferred work (e.g. cursor bubble raster) does not block the next RPC in a burst.
+  constexpr int kTickMs = 16;
+  constexpr int kFollowUpGraceMs = 8;
+  bool served = false;
   while (running_) {
-    scene_->tick();
     pollfd pfd{};
     pfd.fd = listen_fd_;
     pfd.events = POLLIN;
-    const int pr = poll(&pfd, 1, 16);
-    if (pr <= 0) continue;
-    const int client = accept(listen_fd_, nullptr, nullptr);
-    if (client < 0) continue;
-    handle_client(client);
-    close(client);
+    const int pr = poll(&pfd, 1, served ? kFollowUpGraceMs : kTickMs);
+    served = false;
+    if (pr > 0) {
+      const int client = accept(listen_fd_, nullptr, nullptr);
+      if (client >= 0) {
+        handle_client(client);
+        close(client);
+        served = true;
+        continue;
+      }
+    }
+    scene_->tick();
   }
 }
 
