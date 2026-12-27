@@ -39,3 +39,17 @@ def mute_shutter_sound(
     monkeypatch.setattr("steam_frame_mcp.shutter.play_shutter_sound", _muted)
     monkeypatch.setattr("steam_frame_mcp.tools.play_shutter_sound", _muted)
     yield
+
+
+
+@pytest.fixture(autouse=True)
+def isolate_floating_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep placement tests off live vrwebhelper CDP (8089), vrcmd, and the VR daemon.
+
+    Defaults to "already floating in World"; tests covering auto-undock override these.
+    """
+    monkeypatch.setattr(
+        "steam_frame_mcp.windows.inspect_floating_window",
+        lambda key, port=None: {"ok": True, "dock_location": 4},
+    )
+    monkeypatch.setattr("steam_frame_mcp.windows._spatial_state", lambda: {})
