@@ -178,13 +178,15 @@ cd steam-frame-mcp
 ```sh
 ./scripts/uninstall.sh --dry-run   # show what would be removed, change nothing
 ./scripts/uninstall.sh             # stop/disable services; remove units, enable symlinks,
-                                   # installed binaries, installed venv, runtime socket/temp files
+                                   # installed binaries, installed venv
+                                   # (~/.local/share/steam-frame-mcp/venv), runtime socket/temp files
 ./scripts/uninstall.sh --purge     # also remove user config (~/.config/steam-frame-mcp:
-                                   # surfaces.json, settings.json), model cache, and the
+                                   # surfaces.json, settings.json), model cache, user data beside
+                                   # the venv (~/.local/share/steam-frame-mcp/models), and the
                                    # kde_monitors Desktop Mode override
 ```
 
-The default uninstall keeps user config, cache, and the git checkout (including `.venv` and `daemon/build`). It is idempotent and never touches SteamOS system files, SteamVR, or other user services.
+The default uninstall removes only the installed `venv` under `~/.local/share/steam-frame-mcp` and keeps any user data beside it (such as `models/`), plus user config, cache, and the git checkout (including `.venv` and `daemon/build`). It is idempotent and never touches SteamOS system files, SteamVR, or other user services.
 
 ### Manual Run
 
