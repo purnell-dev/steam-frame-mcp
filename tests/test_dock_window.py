@@ -167,8 +167,14 @@ def test_move_floating_window_hints_when_still_docked(monkeypatch) -> None:
     monkeypatch.setattr(tools, "_daemon_call", lambda *_a, **_k: {"overlays": []})
     monkeypatch.setattr(
         tools,
-        "move_floating_window_cdp",
+        "place_floated_window",
         lambda *_a, **_k: {"ok": False, "error": "floating component not found"},
+    )
+    # Auto-undock to World did not float the window, so it is still docked.
+    monkeypatch.setattr(
+        tools,
+        "ensure_world_floating",
+        lambda *_a, **_k: {"ok": False, "undocked": True, "error": "floating component not found"},
     )
     out = tools.move_floating_window(SPAWNED_KEY, x=0.0, y=1.2, z=-0.8, status="")
     assert out["ok"] is False

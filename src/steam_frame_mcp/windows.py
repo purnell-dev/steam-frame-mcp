@@ -6,18 +6,21 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
+    inspect_floating_window,
     normalize_position,
     overlay_rotation,
     pick_visible_gamescope_overlay,
     place_floated_window,
     resolve_placement_pose,
+    switch_dashboard_overlay,
+    verify_live_placement,
 )
 from steam_frame_mcp.parsers import (
     GamescopeWindow,
@@ -38,6 +41,11 @@ DOCK_LEFT = "lefthand"
 DOCK_RIGHT = "righthand"
 DOCK_DASHBOARD = "dashboard"
 DOCK_LOCATIONS = (DOCK_WORLD, DOCK_LEFT, DOCK_RIGHT, DOCK_DASHBOARD)
+# systemui docking.location enum for a window floating in World.
+WORLD_DOCK_ENUM = 4
+FLOAT_WAIT_S = 2.0
+FLOAT_POLL_S = 0.15
+
 DOCK_ALIASES = {
     "undock": DOCK_WORLD,
     "float": DOCK_WORLD,
@@ -277,6 +285,69 @@ def dock_overlay(
     return {"ok": True, "docked": loc != DOCK_DASHBOARD, "dock_location": loc}
 
 
+def is_world_floating(inspected: Mapping[str, Any] | None) -> bool:
+    """True when systemui reports the floating component docked in World (4).
+
+    OpenVR keeps reporting transform_type "DashboardTab" for World-floated
+    Gamescope overlays, so only systemui's dock_location is reliable here.
+    """
+    if not inspected or not inspected.get("ok"):
+        return False
+    try:
+        return int(inspected.get("dock_location")) == WORLD_DOCK_ENUM
+    except (TypeError, ValueError):
+        return False
+
+
+def ensure_world_floating(
+    overlay_key: str,
+    *,
+    port: int | None = None,
+    wait_s: float = FLOAT_WAIT_S,
+    poll_s: float = FLOAT_POLL_S,
+) -> dict[str, Any]:
+    """Undock a dashboard-docked Gamescope window to World and wait for it to float.
+
+    Returns {ok, already_floating, undocked}; ok is False when the window could
+    not be floated (or CDP is unavailable, in which case ``hint`` is set).
+    """
+    inspected = inspect_floating_window(overlay_key, port=port)
+    if is_world_floating(inspected):
+        return {"ok": True, "already_floating": True, "undocked": False}
+    if inspected.get("hint"):
+        return {
+            "ok": False,
+            "already_floating": False,
+            "undocked": False,
+            "error": inspected.get("error"),
+            "hint": inspected["hint"],
+        }
+    docked = dock_overlay(overlay_key, DOCK_WORLD)
+    if not docked.get("ok"):
+        return {
+            "ok": False,
+            "already_floating": False,
+            "undocked": False,
+            "error": str(docked.get("error") or "vrcmd --dock-overlay world failed"),
+        }
+    deadline = time.monotonic() + max(0.0, wait_s)
+    while True:
+        inspected = inspect_floating_window(overlay_key, port=port)
+        if is_world_floating(inspected):
+            return {"ok": True, "already_floating": False, "undocked": True}
+        if inspected.get("hint") or time.monotonic() >= deadline:
+            out: dict[str, Any] = {
+                "ok": False,
+                "already_floating": False,
+                "undocked": True,
+                "error": str(inspected.get("error") or "floating component not found"),
+            }
+            if inspected.get("hint"):
+                out["hint"] = inspected["hint"]
+            return out
+        time.sleep(poll_s)
+
+
 def _new_window_overlay_keys(current_keys: Sequence[str], before_keys: set[str]) -> list[str]:
     return [
         key
@@ -447,6 +518,9 @@ def _apply_world_placement(
         restore_key = result.previous_overlay_key
         if restore_key == overlay_key:
             restore_key = None
+    live_state = _spatial_state()
+    if live_state.get("overlays"):
+        state = live_state
     try:
         pose = resolve_placement_pose(
             state=state,
@@ -458,6 +532,7 @@ def _apply_world_placement(
             z=z,
             windows=windows,
             default_ref=reference,
+            target_overlay_key=overlay_key,
         )
     except ValueError as exc:
         result.placement_warning = str(exc)
@@ -467,18 +542,38 @@ def _apply_world_placement(
     rotation = pose.get("rotation")
     if rotation is None and reference is not None:
         rotation = overlay_rotation(reference)
+    floated = ensure_world_floating(overlay_key)
+    if not floated.get("ok") and not floated.get("hint"):
+        warning = str(floated.get("error") or "could not float window to world")
+        result.placement_warning = warning
+        result.notes.append(warning)
+        if restore_key:
+            switch_dashboard_overlay(restore_key)
+        return
     placed = place_floated_window(
         overlay_key,
         translation=translation,
         rotation=rotation,
         restore_overlay_key=restore_key,
     )
+    if floated.get("undocked"):
+        placed["auto_undocked"] = True
     result.placement = placed
     if placed.get("ok"):
+        placed.update(
+            verify_live_placement(
+                _spatial_state(), overlay_key, pose.get("relative_to") or restore_key
+            )
+        )
         restored = placed.get("restored_overlay_key")
         if restored:
             result.notes.append(f"restored dashboard overlay {restored}")
         return
+    if restore_key:
+        switched = switch_dashboard_overlay(restore_key)
+        if switched.get("ok"):
+            placed["restored_overlay_key"] = restore_key
+            result.notes.append(f"restored dashboard overlay {restore_key}")
     warning = str(placed.get("hint") or placed.get("error") or "cdp placement unavailable")
     result.placement_warning = warning
     result.notes.append(warning)

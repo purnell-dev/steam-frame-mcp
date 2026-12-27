@@ -24,10 +24,12 @@ from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
     PLACEMENT_RETRY_S,
     inspect_floating_window,
+    place_floated_window,
     resolve_placement_pose,
+    switch_dashboard_overlay,
+    verify_live_placement,
 )
 from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
-from steam_frame_mcp.dashboard_cdp import move_floating_window as move_floating_window_cdp
 from steam_frame_mcp.dashboard_cdp import toggle_window_curvature as toggle_window_curvature_cdp
 from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
@@ -96,7 +98,12 @@ from steam_frame_mcp.window_follow import (
     normalize_follow,
     resolve_head_offset,
 )
-from steam_frame_mcp.windows import DOCK_DASHBOARD, normalize_dock_location
+from steam_frame_mcp.windows import (
+    DOCK_DASHBOARD,
+    _spatial_state,
+    ensure_world_floating,
+    normalize_dock_location,
+)
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import dock_overlay as dock_overlay_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
@@ -564,6 +571,14 @@ def move_floating_window(
             status_text,
             bubble,
         )
+    floated = ensure_world_floating(overlay_key)
+    if not floated.get("ok") and not floated.get("hint"):
+        failed: dict[str, Any] = {
+            "ok": False,
+            "overlay_key": overlay_key,
+            "error": str(floated.get("error") or "floating component not found"),
+        }
+        return _attach_status(_hint_if_still_docked(failed), status_text, bubble)
     follow_mode = None
     if follow is not None:
         try:
@@ -592,6 +607,7 @@ def move_floating_window(
         or dz is not None
     )
     pose: dict[str, Any] = {}
+    state: dict[str, Any] = {}
     if follow_mode == FOLLOW_WORLD and not has_placement:
         moved = apply_window_follow(overlay_key, FOLLOW_WORLD)
     else:
@@ -611,6 +627,7 @@ def move_floating_window(
                 dy=dy,
                 dz=dz,
                 windows=_listed_windows(),
+                target_overlay_key=overlay_key,
             )
         except ValueError as exc:
             return _attach_status({"ok": False, "error": str(exc)}, status_text, bubble)
@@ -623,7 +640,12 @@ def move_floating_window(
                 rotation=pose.get("rotation"),
             )
         else:
-            moved = move_floating_window_cdp(
+            if restore_overlay_key is None and floated.get("undocked"):
+                # Undocking hid the dashboard tab; bring the reference desktop back.
+                restore_overlay_key = pose.get("relative_to")
+                if restore_overlay_key == overlay_key:
+                    restore_overlay_key = None
+            moved = place_floated_window(
                 overlay_key,
                 translation=pose.get("translation"),
                 delta=pose.get("delta"),
@@ -631,6 +653,15 @@ def move_floating_window(
                 restore_overlay_key=restore_overlay_key,
             )
     moved["overlay_key"] = overlay_key
+    if floated.get("undocked"):
+        moved["auto_undocked"] = True
+        if restore_overlay_key and not moved.get("ok"):
+            if switch_dashboard_overlay(restore_overlay_key).get("ok"):
+                moved["restored_overlay_key"] = restore_overlay_key
+    if moved.get("ok"):
+        state = _spatial_state()
+        reference_key = pose.get("relative_to") or relative_to or restore_overlay_key
+        moved.update(verify_live_placement(state, overlay_key, reference_key))
     if pose.get("position"):
         moved["position"] = pose["position"]
     if pose.get("relative_to"):

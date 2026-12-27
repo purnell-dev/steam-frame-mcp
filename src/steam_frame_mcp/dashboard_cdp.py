@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from steam_frame_mcp.parsers import is_gamescope_window_overlay
-from steam_frame_mcp.spatial import Vec3, quat_rotate
+from steam_frame_mcp.spatial import Vec3, mat34_to_quat, quat_normalize, quat_rotate, unscale_mat34
 
 DEFAULT_PORT = 8089
 ENV_PORT = "STEAM_FRAME_VRWEBHELPER_PORT"
@@ -604,10 +604,30 @@ def effective_overlay_width_m(overlay: Mapping[str, Any] | None) -> float:
     return effective if effective > 1e-4 else 1.0
 
 
+def overlay_orientation(pose: Mapping[str, Any] | None) -> dict[str, float] | None:
+    """Normalized live OpenVR orientation; falls back to the pose matrix."""
+    if not isinstance(pose, Mapping):
+        return None
+    orientation = pose.get("orientation")
+    if orientation is not None:
+        try:
+            parsed = _quat(orientation)
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            return quat_normalize(parsed)
+    matrix = pose.get("matrix")
+    if isinstance(matrix, list) and len(matrix) >= 3:
+        try:
+            unscaled, _scale_x = unscale_mat34(matrix)
+            return quat_normalize(mat34_to_quat(unscaled))
+        except (TypeError, ValueError, IndexError):
+            return None
+    return None
+
+
 def overlay_local_axes(pose: Mapping[str, Any] | None) -> tuple[Vec3, Vec3]:
-    orientation = None
-    if pose:
-        orientation = pose.get("orientation")
+    orientation = overlay_orientation(pose)
     right = quat_rotate(orientation, Vec3(1.0, 0.0, 0.0))
     up = quat_rotate(orientation, Vec3(0.0, 1.0, 0.0))
     return right, up
@@ -627,9 +647,8 @@ def overlay_translation(overlay: Mapping[str, Any] | None) -> dict[str, float]:
 
 def overlay_rotation(overlay: Mapping[str, Any] | None) -> dict[str, float]:
     pose = overlay.get("pose") if isinstance(overlay, Mapping) else None
-    ori = pose.get("orientation") if isinstance(pose, dict) else None
-    parsed = _quat(ori) if ori is not None else None
-    return parsed or dict(_IDENTITY_ROTATION)
+    resolved = overlay_orientation(pose if isinstance(pose, dict) else None)
+    return resolved or dict(_IDENTITY_ROTATION)
 
 
 def find_overlay(state: Mapping[str, Any] | None, overlay_key: str | None) -> dict[str, Any] | None:
@@ -687,23 +706,30 @@ def compute_relative_translation(
     ref_overlay: Mapping[str, Any],
     position: str,
     gap_m: float = DEFAULT_GAP_M,
+    target_overlay: Mapping[str, Any] | None = None,
 ) -> dict[str, float]:
-    """Standing-space translation sitting beside a reference overlay, no overlap."""
+    """Standing-space translation sitting beside a reference overlay, no overlap.
+
+    Uses the reference overlay's live OpenVR origin and right/up axes. Center
+    separation is (dw + nw) / 2 + gap, where dw/nw are the effective widths of
+    the reference and target overlays (nw defaults to dw when unknown).
+    """
     pos = normalize_position(position)
     if pos is None:
         raise ValueError("position is required")
     origin = overlay_translation(ref_overlay)
     right, up = overlay_local_axes(ref_overlay.get("pose") if isinstance(ref_overlay.get("pose"), dict) else None)
     width = effective_overlay_width_m(ref_overlay)
+    target_width = effective_overlay_width_m(target_overlay) if target_overlay else width
     gap = float(gap_m)
     if pos in {"right", "left"}:
-        shift = width + gap
+        shift = (width + target_width) / 2.0 + gap
         if is_docked_desktop_overlay(ref_overlay):
             shift = max(shift, MIN_DOCKED_HORIZONTAL_SHIFT_M)
         axis = right if pos == "right" else Vec3(-right.x, -right.y, -right.z)
     else:
         height = width * DEFAULT_ASPECT_H_OVER_W
-        shift = height + gap
+        shift = (height + target_width * DEFAULT_ASPECT_H_OVER_W) / 2.0 + gap
         axis = up if pos == "above" else Vec3(-up.x, -up.y, -up.z)
     delta = axis.scale(shift)
     return {"x": origin["x"] + delta.x, "y": origin["y"] + delta.y, "z": origin["z"] + delta.z}
@@ -1168,7 +1194,7 @@ def _build_move_expression(
         "refKey": restore_overlay_key or None,
         "translation": _vec3(translation),
         "delta": _vec3(delta),
-        "rotation": _quat(rotation),
+        "rotation": quat_normalize(_quat(rotation)) if rotation is not None else None,
     }
     return _MOVE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
 
@@ -1554,10 +1580,48 @@ def control_dashboard(
     return _finish(ok=True, after=after, extra=extra)
 
 
+def live_overlay_position(
+    state: Mapping[str, Any] | None, overlay_key: str | None
+) -> dict[str, float] | None:
+    """Live OpenVR overlay center (pose.position) from frame-vr-daemon state."""
+    overlay = find_overlay(state, overlay_key)
+    pose = overlay.get("pose") if isinstance(overlay, Mapping) else None
+    pos = pose.get("position") if isinstance(pose, Mapping) else None
+    if not isinstance(pos, Mapping):
+        return None
+    try:
+        return {"x": float(pos["x"]), "y": float(pos["y"]), "z": float(pos["z"])}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def verify_live_placement(
+    state: Mapping[str, Any] | None,
+    overlay_key: str,
+    reference_key: str | None = None,
+) -> dict[str, Any]:
+    """Live OpenVR readback; stored xfTransform can drift from the settled pose."""
+    live = live_overlay_position(state, overlay_key)
+    out: dict[str, Any] = {}
+    if live is None:
+        return out
+    out["live_position"] = live
+    if reference_key and reference_key != overlay_key:
+        ref = live_overlay_position(state, reference_key)
+        if ref is not None:
+            out["separation_from_reference_m"] = sqrt(
+                (live["x"] - ref["x"]) ** 2
+                + (live["y"] - ref["y"]) ** 2
+                + (live["z"] - ref["z"]) ** 2
+            )
+    return out
+
+
 def place_floated_window(
     overlay_key: str,
     *,
     translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    delta: Mapping[str, Any] | Sequence[Any] | None = None,
     rotation: Mapping[str, Any] | Sequence[Any] | None = None,
     restore_overlay_key: str | None = None,
     port: int | None = None,
@@ -1571,6 +1635,7 @@ def place_floated_window(
         last = move_floating_window(
             overlay_key,
             translation=translation,
+            delta=delta,
             rotation=rotation,
             restore_overlay_key=restore_overlay_key,
             port=port,
@@ -1601,6 +1666,7 @@ def resolve_placement_pose(
     dz: float | None = None,
     windows: Sequence[Mapping[str, Any]] | None = None,
     default_ref: Mapping[str, Any] | None = None,
+    target_overlay_key: str | None = None,
 ) -> dict[str, Any]:
     """Resolve MCP placement args into CDP translation/delta/rotation + restore key."""
     explicit = x is not None and y is not None and z is not None
@@ -1631,7 +1697,10 @@ def resolve_placement_pose(
     if pos:
         if ref is None:
             raise ValueError("relative_to overlay not found for position placement")
-        out["translation"] = compute_relative_translation(ref, pos, gap_m=gap_m)
+        target = find_overlay(state, target_overlay_key)
+        out["translation"] = compute_relative_translation(
+            ref, pos, gap_m=gap_m, target_overlay=target
+        )
         out["rotation"] = overlay_rotation(ref)
         out["position"] = pos
         return out
