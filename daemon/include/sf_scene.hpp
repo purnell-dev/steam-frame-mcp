@@ -108,8 +108,10 @@ class Scene {
   Json projection_json(const HmdProjection& p) const;
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
   Json controller_json(const ControllerSample& c) const;
+  Json cursor_block_json(bool include_idle) const;
   Json hit_json(const OverlayHit& hit) const;
   Json drawing_json(const Drawing& d) const;
+  std::string cursor_drag_hand() const;
   void freeze_model(Model3D* model, bool frozen);
   Json freeze_one_locked(const std::string& id, const std::string& kind, bool frozen);
 

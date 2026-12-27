@@ -24,6 +24,9 @@ class MockDaemon:
             "alpha": 0.0,
             "status": "",
             "bubble_count": 0,
+            "dragging": False,
+            "dragged_by": None,
+            "gliding": False,
         }
         self.bubbles: list[dict[str, Any]] = []
         self._bubble_n = 0
@@ -309,6 +312,9 @@ class MockDaemon:
         elif method == "cursor_hide":
             self.cursor["visible"] = False
             self.cursor["alpha"] = 0.0
+            self.cursor["dragging"] = False
+            self.cursor["dragged_by"] = None
+            self.cursor["gliding"] = False
             self.bubbles.clear()
             self.cursor["bubble_count"] = 0
             result = {"ok": True, "visible": False, "active_count": 0}

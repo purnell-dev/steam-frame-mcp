@@ -11,6 +11,13 @@ from typing import Any
 NEIGHBOR_SPACING_M = 0.45
 # Cap spherical keep-out so a ~2.67 m dashboard does not push the next drawing ~1 m away.
 MAX_KEEPOUT_RADIUS_M = 0.40
+# Matches daemon/include/sf_spatial.hpp cursor laser-grab constants.
+CURSOR_OVERLAY_WIDTH_M = 0.16
+CURSOR_GRAB_PAD_M = 0.08
+RAY_DRAG_STICK_DEADZONE = 0.20
+RAY_DRAG_STICK_SPEED_MPS = 1.5
+RAY_DRAG_MIN_DISTANCE_M = 0.05
+RAY_DRAG_MAX_DISTANCE_M = 8.0
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,69 @@ class StagingResult:
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else hi if v > hi else v
+
+
+def _normalize(v: Vec3) -> Vec3:
+    n = v.length()
+    if n < 1e-8:
+        return Vec3(0.0, 0.0, -1.0)
+    return v.scale(1.0 / n)
+
+
+def cursor_overlay_hit_radius(width_m: float = CURSOR_OVERLAY_WIDTH_M) -> float:
+    """World-space sphere radius around the Grok cursor orb, including grab pad."""
+    return max(width_m * 0.5 + CURSOR_GRAB_PAD_M, 0.04)
+
+
+def apply_ray_drag_stick(distance_m: float, stick_y: float, dt: float) -> float:
+    """Push a laser-grabbed pose farther (+) or closer (-) along the ray."""
+    if dt <= 0.0 or abs(stick_y) <= RAY_DRAG_STICK_DEADZONE:
+        return distance_m
+    span = 1.0 - RAY_DRAG_STICK_DEADZONE
+    mag = (abs(stick_y) - RAY_DRAG_STICK_DEADZONE) / span if span > 1e-4 else 0.0
+    sign = 1.0 if stick_y > 0.0 else -1.0
+    return _clamp(
+        distance_m + sign * mag * RAY_DRAG_STICK_SPEED_MPS * dt,
+        RAY_DRAG_MIN_DISTANCE_M,
+        RAY_DRAG_MAX_DISTANCE_M,
+    )
+
+
+def ray_hits_sphere(
+    origin: Vec3, direction: Vec3, center: Vec3, radius: float
+) -> float | None:
+    """Return hit distance along the ray, or None."""
+    direction_n = _normalize(direction)
+    oc = origin - center
+    a = (
+        direction_n.x * direction_n.x
+        + direction_n.y * direction_n.y
+        + direction_n.z * direction_n.z
+    )
+    if a < 1e-12:
+        return None
+    b = 2.0 * (oc.x * direction_n.x + oc.y * direction_n.y + oc.z * direction_n.z)
+    c = oc.x * oc.x + oc.y * oc.y + oc.z * oc.z - radius * radius
+    disc = b * b - 4.0 * a * c
+    if disc < 0.0:
+        return None
+    sqrt_d = sqrt(disc)
+    t = (-b - sqrt_d) / (2.0 * a)
+    if t < 0.0:
+        t = (-b + sqrt_d) / (2.0 * a)
+    if t < 0.0:
+        return None
+    return t
+
+
+def ray_hits_cursor_overlay(
+    origin: Vec3,
+    direction: Vec3,
+    cursor_pos: Vec3,
+    width_m: float = CURSOR_OVERLAY_WIDTH_M,
+) -> float | None:
+    """Hit distance along the laser, or None if the padded cursor orb is missed."""
+    return ray_hits_sphere(origin, direction, cursor_pos, cursor_overlay_hit_radius(width_m))
 
 
 def quat_rotate(

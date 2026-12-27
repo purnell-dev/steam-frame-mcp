@@ -2,6 +2,7 @@
 
 #include "sf_math.hpp"
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -112,8 +113,18 @@ LaserRay controller_laser_from_tip(const Mat34& controller_world_pose,
 constexpr float kCursorIdleTimeoutS = 5.0f;
 constexpr float kCursorFadeDurationS = 0.65f;
 constexpr float kCursorOverlayWidthM = 0.16f;
+// Extra grab slack around the visible cursor overlay so a SteamVR laser can
+// pick it up without pixel-perfect aim. Applied to the orb sphere and the
+// hit-test quad (visual overlay width is unchanged).
+constexpr float kCursorGrabPadM = 0.08f;
 // Trigger threshold shared with tabletop corner-handle drag.
 constexpr float kRayGrabTrigger = 0.5f;
+// Thumbstick Y while a trigger/grip ray-drag is held: push the grabbed
+// cursor or model farther (+) or closer (-) along the laser.
+constexpr float kRayDragStickDeadzone = 0.20f;
+constexpr float kRayDragStickSpeedMps = 1.5f;
+constexpr float kRayDragMinDistanceM = 0.05f;
+constexpr float kRayDragMaxDistanceM = 8.0f;
 float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s);
 
 // World-space collider center for a SceneGraph model (matches physics AABB).
@@ -121,10 +132,25 @@ inline Vec3 model_collider_center(Vec3 position, Vec3 half_extents, float bottom
   return {position.x, position.y - bottom_offset_y + half_extents.y, position.z};
 }
 
-// Bounding sphere radius from overlay width (square cursor orb).
+// Bounding sphere radius from overlay width plus grab pad (square cursor orb).
 inline float cursor_overlay_hit_radius(float width_m) {
-  const float r = width_m * 0.5f;
+  const float r = width_m * 0.5f + kCursorGrabPadM;
   return r > 0.04f ? r : 0.04f;
+}
+
+inline float cursor_overlay_grab_width_m(float width_m = kCursorOverlayWidthM) {
+  return width_m + 2.f * kCursorGrabPadM;
+}
+
+// Positive stick_y pushes the grab farther along the ray. Deadzone is applied
+// before scaling so |stick_y|==1 still reaches full kRayDragStickSpeedMps.
+inline float apply_ray_drag_stick(float distance_m, float stick_y, float dt) {
+  if (dt <= 0.f || std::fabs(stick_y) <= kRayDragStickDeadzone) return distance_m;
+  const float span = 1.f - kRayDragStickDeadzone;
+  const float mag = span > 1e-4f ? (std::fabs(stick_y) - kRayDragStickDeadzone) / span : 0.f;
+  const float sign = stick_y > 0.f ? 1.f : -1.f;
+  return clampf(distance_m + sign * mag * kRayDragStickSpeedMps * dt, kRayDragMinDistanceM,
+                kRayDragMaxDistanceM);
 }
 
 bool ray_hits_cursor_overlay(Vec3 origin, Vec3 direction, Vec3 cursor_pos, float width_m,
