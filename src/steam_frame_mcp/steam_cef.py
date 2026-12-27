@@ -45,8 +45,7 @@ _GET_JS = """(function(p) {
   if (typeof SteamClient === 'undefined' || !SteamClient.Settings) {
     return Promise.resolve({ok: false, error: 'SteamClient.Settings unavailable'});
   }
-  var register = SteamClient.Settings.RegisterForSettingsArrayChanges;
-  if (typeof register !== 'function') {
+  if (typeof SteamClient.Settings.RegisterForSettingsArrayChanges !== 'function') {
     return Promise.resolve({ok: false, error: 'RegisterForSettingsArrayChanges unavailable'});
   }
   var waitMs = p.timeout_ms || 1500;
@@ -69,7 +68,18 @@ _GET_JS = """(function(p) {
       resolve(result);
     }
     try {
-      unreg = register(function(arr) {
+      // Called on SteamClient.Settings: a detached copy throws 'Unknown method'.
+      unreg = SteamClient.Settings.RegisterForSettingsArrayChanges(function(arr) {
+        // CDP returnByValue serializes an ArrayBuffer as {}; hand back base64.
+        var b64 = function(v) {
+          var bytes = v instanceof ArrayBuffer ? new Uint8Array(v)
+            : (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : null);
+          if (!bytes) return Array.isArray(v) ? v.map(b64) : v;
+          var bin = '';
+          for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return btoa(bin);
+        };
+        arr = b64(arr);
         finish({ok: true, settings: arr});
       });
     } catch (e) {
