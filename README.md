@@ -63,7 +63,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide. Spatial mutation tools accept an optional `status` string that piggybacks a thought bubble; when omitted, `auto_bubble` (default on) emits a short default such as `"Spawning model"`.
-  - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
+  - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; thumbstick Y adjusts depth along the ray. Releasing parks it (cancels any in-flight glide). `get_spatial_state` reports `cursor.dragging` / `cursor.dragged_by`.
 - **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling. When the default mic is a PipeWire ALSA loopback wrapper, `mic_input_volume` follows `node.driver-id` so mute/volume hit the physical ALSA capture node live apps actually read.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
@@ -78,7 +78,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | --- | --- |
 | `health_check` | Check daemon Unix socket, SteamVR, Gamescope `PerAppId`, `gamescope-0-ei`, and `DISPLAY=:0`. |
 | `get_battery_status` | Read headset (and any peripheral) battery status from Linux `/sys/class/power_supply` — percent, charging, voltage/current/power, and estimated minutes remaining or to full. Pure sysfs, no polling. |
-| `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, surfaces, and Gamescope windows. |
+| `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, cursor (`dragging` / `dragged_by` while a trigger-laser grab is held), surfaces, and Gamescope windows. |
 | `performance_mode` | Get or set Steam Frame's OEM performance profile via `/usr/bin/steamosctl` (`Performance`, `Balanced`, `Powersave`). Omit `mode` to read the current profile and available notches. ARM64 Steam Frame has no continuous TDP slider. Mutations piggyback a cursor thought bubble (`"Setting performance mode"` by default); pure reads skip auto-bubble unless `status` is passed. |
 
 ### Windows & Floating Apps
@@ -120,7 +120,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `input_action` | Send one on-demand `libei` action (`move`, `click`, `scroll`, `key`, `text`) and disconnect immediately. |
 | `show_toast` | Show a brief SteamVR `IVRNotifications` overlay toast. Reserve for system-style alerts, not live agent status. |
 | `trigger_haptic` | Trigger a controller haptic pulse via `IVRSystem::TriggerHapticPulse` (`hand`, `duration_us`). |
-| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. Always drawn on top of other MCP overlays; trigger-laser grab on the orb, label, or bubble parks it at the new pose. |
+| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. Always drawn on top of other MCP overlays; trigger-laser grab on the orb, label, or bubble parks it at the new pose (thumbstick Y changes depth while held). |
 | `cursor_hide` | Hide the 3D AI cursor overlay and clear any active cursor bubbles. |
 | `cursor_bubble` | Show a messenger-style `reply`, `thought`, or `typing` bubble beside the cursor (`clear=true` removes all). |
 

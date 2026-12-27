@@ -97,10 +97,16 @@ def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
     proj = state["hmd"]["projection"]
     assert proj["left_eye"]["left"] == -1.670
     assert proj["screenshot_fov_h_deg"] == 85.0
+    cursor = state["cursor"]
+    assert cursor["dragging"] is False
+    assert cursor["dragged_by"] is None
     glide = tools.cursor_glide(auto_stage=True)
     assert glide["ok"] is True
     hidden = tools.cursor_hide()
     assert hidden["ok"] is True
+    hidden_state = tools.get_spatial_state()
+    assert hidden_state["cursor"]["dragging"] is False
+    assert hidden_state["cursor"]["dragged_by"] is None
 
 
 def test_spatial_state_controller_laser_hits(mock_client: DaemonClient) -> None:

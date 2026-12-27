@@ -237,16 +237,7 @@ Json Scene::spatial_state() {
   controllers.set("left", controller_json(left));
   controllers.set("right", controller_json(right));
   r.set("controllers", std::move(controllers));
-  Json cursor = Json::object();
-  cursor.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
-  cursor.set("position", vec_json(current_cursor_pos()));
-  cursor.set("gliding", Json(gliding_));
-  cursor.set("alpha", Json(cursor_alpha_));
-  cursor.set("status", Json(cursor_status_));
-  cursor.set("label", Json(format_cursor_label(cursor_status_)));
-  cursor.set("idle_timeout_s", Json(idle_timeout_s_));
-  cursor.set("bubble_count", Json(static_cast<int>(bubbles_.size())));
-  r.set("cursor", std::move(cursor));
+  r.set("cursor", cursor_block_json(true));
   r.set("cursor_bubbles", bubbles_json(scene_clock()));
   Json drawings = Json::array();
   for (const auto& kv : drawings_) {
@@ -548,17 +539,34 @@ Vec3 Scene::resolve_target(const Json& params, bool* staged, StagingResult* stag
   return s.point;
 }
 
+Json Scene::cursor_block_json(bool include_idle) const {
+  Json cursor = Json::object();
+  cursor.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
+  cursor.set("position", vec_json(current_cursor_pos()));
+  cursor.set("gliding", Json(gliding_ && !cursor_is_ray_held()));
+  cursor.set("alpha", Json(cursor_alpha_));
+  cursor.set("status", Json(cursor_status_));
+  cursor.set("label", Json(format_cursor_label(cursor_status_)));
+  cursor.set("bubble_count", Json(static_cast<int>(bubbles_.size())));
+  const std::string hand = cursor_drag_hand();
+  cursor.set("dragging", Json(!hand.empty()));
+  cursor.set("dragged_by", hand.empty() ? Json(nullptr) : Json(hand));
+  if (include_idle) {
+    cursor.set("idle_timeout_s", Json(idle_timeout_s_));
+  }
+  return cursor;
+}
+
 Json Scene::cursor_state() const {
   std::lock_guard<std::mutex> lock(mu_);
-  Json r = Json::object();
-  r.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
-  r.set("position", vec_json(current_cursor_pos()));
-  r.set("gliding", Json(gliding_));
-  r.set("alpha", Json(cursor_alpha_));
-  r.set("status", Json(cursor_status_));
-  r.set("label", Json(format_cursor_label(cursor_status_)));
-  r.set("bubble_count", Json(static_cast<int>(bubbles_.size())));
-  return r;
+  return cursor_block_json(false);
+}
+
+std::string Scene::cursor_drag_hand() const {
+  for (const auto& drag : ray_drags_) {
+    if (drag.target == RayDragState::Target::Cursor) return drag.hand;
+  }
+  return {};
 }
 
 Json Scene::cursor_glide(const Json& params) {
@@ -586,18 +594,27 @@ Json Scene::cursor_glide(const Json& params) {
   bool staged = false;
   StagingResult staging;
   Vec3 target = resolve_target(params, &staged, &staging);
+  const bool held = cursor_is_ray_held();
   glide_from_ = current_cursor_pos();
-  glide_to_ = target;
   glide_duration_s_ = static_cast<float>(params.at("duration_s").as_number(0.45));
   wake_cursor();
-  if (glide_duration_s_ <= 0.f) {
+  if (held) {
+    // Trigger-laser drag owns the pose. Drop any interpolation so a concurrent
+    // cursor_glide cannot fight the wearer's hand; the next glide after release
+    // works normally.
+    gliding_ = false;
+    glide_to_ = cursor_pos_;
+    glide_duration_s_ = 0.f;
+  } else if (glide_duration_s_ <= 0.f) {
     gliding_ = false;
     cursor_pos_ = target;
+    glide_to_ = target;
     glide_duration_s_ = 0.f;
   } else {
     if (glide_duration_s_ < 0.05f) glide_duration_s_ = 0.05f;
     gliding_ = true;
     glide_start_ = std::chrono::steady_clock::now();
+    glide_to_ = target;
     cursor_pos_ = glide_from_;
   }
   const PoseSample hmd = backend_->hmd_pose();
@@ -1114,6 +1131,7 @@ void Scene::tick_callout_scroll(float dt, const PoseSample& hmd,
     bool hovered = false;
     for (const auto& c : controllers) {
       if (!c.connected || !c.pose.valid) continue;
+      if (hand_is_ray_dragging(c.role)) continue;
       OverlayHit hit;
       if (!ray_hits_overlay(c.origin, c.direction, quad, &hit)) continue;
       hovered = true;
@@ -2170,7 +2188,7 @@ void Scene::begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Ta
   drag.input = input;
   drag.hand = c.role;
   drag.model_id = model_id;
-  drag.distance_m = std::max(0.05f, distance_m);
+  drag.distance_m = std::max(kRayDragMinDistanceM, distance_m);
   drag.last_pos = pos;
   drag.vel_smooth = {};
   if (target == RayDragState::Target::Cursor) {
@@ -2197,6 +2215,7 @@ void Scene::begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Ta
 void Scene::update_ray_drag(RayDragState* drag, const ControllerSample& c, float dt,
                             bool* pose_changed) {
   if (!drag || !drag->active()) return;
+  drag->distance_m = apply_ray_drag_stick(drag->distance_m, c.stick_y, dt);
   const Vec3 dir = normalize(c.direction);
   const Vec3 pos = c.origin + dir * drag->distance_m;
   if (dt > 1e-5f) {
@@ -2281,8 +2300,8 @@ OverlayQuad Scene::cursor_overlay_quad(const PoseSample& hmd) const {
   const Vec3 pos = current_cursor_pos();
   const Vec3 hmd_pos = hmd.valid ? hmd.position : pos + Vec3{0.f, 0.f, 1.f};
   q.pose = billboard_facing_hmd(pos, hmd_pos);
-  q.width_m = kCursorOverlayWidthM;
-  q.height_m = kCursorOverlayWidthM;
+  q.width_m = cursor_overlay_grab_width_m(kCursorOverlayWidthM);
+  q.height_m = cursor_overlay_grab_width_m(kCursorOverlayWidthM);
   return q;
 }
 
@@ -2292,8 +2311,10 @@ OverlayQuad Scene::bubble_overlay_quad(const PoseSample& hmd) const {
   q.visible = bubbles_visible_ && bubble_alpha_ > 0.01f && bubble_pose_valid_ && !bubbles_.empty();
   const Vec3 hmd_pos = hmd.valid ? hmd.position : bubble_pos_ + Vec3{0.f, 0.f, 1.f};
   q.pose = billboard_facing_hmd(bubble_pos_, hmd_pos);
-  q.width_m = bubble_width_m_;
-  q.height_m = bubble_width_m_ * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
+  const float visual_h =
+      bubble_width_m_ * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
+  q.width_m = bubble_width_m_ + 2.f * kCursorGrabPadM;
+  q.height_m = visual_h + 2.f * kCursorGrabPadM;
   return q;
 }
 
@@ -2384,7 +2405,7 @@ void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
     if (best_kind == RayDragState::Target::None) continue;
     const Vec3 dir = normalize(c.direction);
     float distance = dot(best_pos - c.origin, dir);
-    if (distance < 0.05f) distance = 0.05f;
+    if (distance < kRayDragMinDistanceM) distance = kRayDragMinDistanceM;
     const RayDragState::Input input =
         (best_kind == RayDragState::Target::Cursor || trigger_down) ? RayDragState::Input::Trigger
                                                                     : RayDragState::Input::Grip;

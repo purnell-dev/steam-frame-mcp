@@ -169,17 +169,32 @@ static void test_controller_rays_and_overlay_hits() {
   CHECK(!sf::ray_hits_overlay({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
   CHECK(sf::ray_hits_overlay_quad({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
 
-  // Name/status pill sits on the overlay square; the orb sphere misses the corner.
+  CHECK(std::fabs(sf::cursor_overlay_hit_radius(sf::kCursorOverlayWidthM) -
+                  (sf::kCursorOverlayWidthM * 0.5f + sf::kCursorGrabPadM)) < 1e-5f);
+  CHECK(std::fabs(sf::cursor_overlay_grab_width_m() -
+                  (sf::kCursorOverlayWidthM + 2.f * sf::kCursorGrabPadM)) < 1e-5f);
+  CHECK(std::fabs(sf::apply_ray_drag_stick(1.f, 0.1f, 0.1f) - 1.f) < 1e-5f);
+  const float pushed = sf::apply_ray_drag_stick(1.f, 1.f, 0.2f);
+  CHECK(pushed > 1.2f && pushed < 1.4f);
+  const float pulled = sf::apply_ray_drag_stick(1.f, -1.f, 0.2f);
+  CHECK(pulled > 0.6f && pulled < 0.8f);
+  CHECK(std::fabs(sf::apply_ray_drag_stick(sf::kRayDragMinDistanceM, -1.f, 1.f) -
+                  sf::kRayDragMinDistanceM) < 1e-5f);
+
+  // Grab pad around the orb sphere makes the name/status pill corner effortless.
   sf::OverlayQuad pill = cursor;
   pill.pose = sf::identity_at({0.f, 1.4f, -1.f});
   const sf::Vec3 corner_aim{-0.078f, 1.322f, 0.f};
-  CHECK(!sf::ray_hits_cursor_overlay(corner_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
-                                     sf::kCursorOverlayWidthM, nullptr));
+  CHECK(sf::ray_hits_cursor_overlay(corner_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                    sf::kCursorOverlayWidthM, nullptr));
   CHECK(sf::ray_hits_overlay_quad(corner_aim, {0.f, 0.f, -1.f}, pill, nullptr));
   float t_family = -1.f;
   CHECK(sf::ray_hits_cursor_family(corner_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
                                    sf::kCursorOverlayWidthM, &pill, nullptr, &t_family));
-  CHECK(t_family > 0.9f && t_family < 1.1f);
+  CHECK(t_family > 0.7f && t_family < 1.1f);
+  const sf::Vec3 far_aim{0.32f, 1.4f, 0.f};
+  CHECK(!sf::ray_hits_cursor_overlay(far_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                     sf::kCursorOverlayWidthM, nullptr));
 
   // Thought bubble is offset from the orb; grabbing it still counts as a cursor hit.
   sf::OverlayQuad bubble_grab = bubbles;
@@ -2278,6 +2293,8 @@ static void test_ray_trigger_model_and_cursor_drag() {
   sf::mock_set_controllers(backend.get(), {idle, ray});
   for (int i = 0; i < 4; ++i) scene.tick(dt);
   CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragging").as_bool());
+  CHECK(scene.cursor_state().at("dragged_by").as_string() == "right");
   CHECK(scene.cursor_state().at("visible").as_bool());
   CHECK(scene.cursor_state().at("alpha").as_number() > 0.9);
 
@@ -2295,6 +2312,8 @@ static void test_ray_trigger_model_and_cursor_drag() {
   scene.tick(dt);
   scene.tick(dt);
   CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(scene.cursor_state().at("dragging").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragged_by").is_null());
   CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - parked_x) < 0.05);
 
   backend->shutdown();
@@ -2398,6 +2417,10 @@ static void test_cursor_always_on_top_and_laser_drag() {
   sf::mock_set_controllers(backend.get(), {idle, ray});
   for (int i = 0; i < 4; ++i) scene.tick(dt);
   CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragging").as_bool());
+  CHECK(scene.cursor_state().at("dragged_by").as_string() == "right");
+  CHECK(scene.spatial_state().at("cursor").at("dragging").as_bool());
+  CHECK(scene.spatial_state().at("cursor").at("dragged_by").as_string() == "right");
   CHECK(scene.cursor_state().at("visible").as_bool());
   CHECK(scene.cursor_state().at("alpha").as_number() > 0.9);
 
@@ -2422,6 +2445,8 @@ static void test_cursor_always_on_top_and_laser_drag() {
   CHECK(scene.cursor_state().at("visible").as_bool());
   CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - parked_x) < 0.05);
   CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragging").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragged_by").is_null());
 
   backend->shutdown();
   std::error_code ec2;
@@ -2445,6 +2470,152 @@ static const sf::Json& model_by_id(const sf::Json& listed, const char* id) {
     if (m.at("id").as_string() == id) return m;
   }
   return listed.at("models").items()[0];
+}
+
+static void test_cursor_laser_grab_stick_and_priority() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-cursor-grab-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const float dt = 1.f / 60.f;
+  sf::ControllerSample idle = resting_hand("left", {-0.5f, 1.4f, 0.3f});
+
+  sf::Json place = sf::Json::object();
+  place.set("x", sf::Json(0.0));
+  place.set("y", sf::Json(1.4));
+  place.set("z", sf::Json(-0.8));
+  place.set("duration_s", sf::Json(0.0));
+  place.set("idle_timeout_s", sf::Json(0.15));
+  place.set("fade_duration_s", sf::Json(0.05));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+  CHECK(scene.cursor_state().at("dragging").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragged_by").is_null());
+
+  sf::Json thought = sf::Json::object();
+  thought.set("kind", sf::Json("thought"));
+  thought.set("text", sf::Json("hold this"));
+  thought.set("ttl_s", sf::Json(30.0));
+  CHECK(scene.cursor_bubble(thought).at("ok").as_bool());
+  scene.tick(dt);
+
+  // Off-center aim still grabs thanks to the padded hit sphere/quad.
+  const sf::Vec3 cursor0{0.f, 1.4f, -0.8f};
+  sf::ControllerSample ray =
+      aiming_hand("right", cursor0 + sf::Vec3{0.12f, 0.f, 0.9f}, cursor0 + sf::Vec3{0.12f, 0.f, 0.f},
+                  1.f);
+  const int haptics_before = sf::mock_haptic_count(backend.get());
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  CHECK(scene.cursor_state().at("dragging").as_bool());
+  CHECK(scene.cursor_state().at("dragged_by").as_string() == "right");
+  CHECK(sf::mock_haptic_count(backend.get()) > haptics_before);
+
+  // Concurrent cursor_glide must not yank the orb off the laser.
+  sf::Json fight = sf::Json::object();
+  fight.set("x", sf::Json(-0.8));
+  fight.set("y", sf::Json(1.4));
+  fight.set("z", sf::Json(-0.8));
+  fight.set("duration_s", sf::Json(2.0));
+  CHECK(scene.cursor_glide(fight).at("ok").as_bool());
+  CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragging").as_bool());
+
+  // Stick Y pushes the grabbed cursor farther along the ray.
+  const double dist0 = scene.cursor_state().at("position").at("z").as_number();
+  ray.stick_y = 1.f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 30; ++i) scene.tick(dt);
+  const double dist_far = scene.cursor_state().at("position").at("z").as_number();
+  CHECK(dist_far < dist0 - 0.15);
+
+  sf::Json spatial = scene.spatial_state();
+  const sf::Json* bubble_ov = overlay_by_key(spatial, "steam.frame.mcp.cursor_bubbles");
+  CHECK(bubble_ov != nullptr);
+  if (bubble_ov) {
+    CHECK(bubble_ov->at("pose").at("position").at("z").as_number() < dist0 - 0.10);
+  }
+
+  sf::Json clear_bubbles = sf::Json::object();
+  clear_bubbles.set("clear", sf::Json(true));
+  CHECK(scene.cursor_bubble(clear_bubbles).at("ok").as_bool());
+
+  // Idle auto-hide stays paused while the trigger is held.
+  for (int i = 0; i < 40; ++i) scene.tick(dt);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(scene.cursor_state().at("alpha").as_number() > 0.9);
+
+  const sf::Vec3 park_origin{0.45f, 1.5f, 0.1f};
+  ray = aiming_hand("right", park_origin, park_origin + sf::Vec3{0.f, 0.f, -1.f}, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  const double parked_x = scene.cursor_state().at("position").at("x").as_number();
+  CHECK(parked_x > 0.25);
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  ray.stick_y = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  CHECK(scene.cursor_state().at("dragging").as_bool() == false);
+  CHECK(scene.cursor_state().at("dragged_by").is_null());
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - parked_x) < 0.05);
+
+  // After release, an explicit glide works again.
+  sf::Json after = sf::Json::object();
+  after.set("x", sf::Json(-0.3));
+  after.set("y", sf::Json(1.4));
+  after.set("z", sf::Json(-0.9));
+  after.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(after).at("ok").as_bool());
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() + 0.3) < 0.02);
+
+  CHECK(scene.cursor_hide().at("ok").as_bool());
+
+  // Closer model wins; a closer cursor overlay wins over a farther model.
+  CHECK(spawn_cube(&scene, "near-cube", {0.f, 1.4f, -0.5f}, false).at("ok").as_bool());
+  place.set("x", sf::Json(0.0));
+  place.set("y", sf::Json(1.4));
+  place.set("z", sf::Json(-1.2));
+  place.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+  sf::Vec3 aim_from{0.f, 1.4f, 0.2f};
+  ray = aiming_hand("right", aim_from, {0.f, 1.4f, -1.2f}, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "near-cube").at("grabbed_by").as_string() == "right");
+  CHECK(scene.cursor_state().at("dragging").as_bool() == false);
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+
+  sf::Json rem = sf::Json::object();
+  rem.set("id", sf::Json("near-cube"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  CHECK(spawn_cube(&scene, "far-cube", {0.f, 1.4f, -1.5f}, false).at("ok").as_bool());
+  place.set("z", sf::Json(-0.55));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+  ray = aiming_hand("right", aim_from, {0.f, 1.4f, -1.5f}, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "far-cube").at("grabbed_by").is_null());
+  CHECK(scene.cursor_state().at("dragging").as_bool());
+  CHECK(scene.cursor_state().at("dragged_by").as_string() == "right");
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
 }
 
 static void test_analog_grip_gesture_grab() {
@@ -3726,6 +3897,7 @@ int main() {
   test_bubble_never_shows_without_cursor();
   test_ray_trigger_model_and_cursor_drag();
   test_cursor_always_on_top_and_laser_drag();
+  test_cursor_laser_grab_stick_and_priority();
   test_analog_grip_gesture_grab();
   test_hmd_welding();
   test_scenegraph_manager();

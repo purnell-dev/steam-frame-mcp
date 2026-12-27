@@ -1,9 +1,12 @@
 import pytest
 
 from steam_frame_mcp.spatial import (
+    CURSOR_GRAB_PAD_M,
+    CURSOR_OVERLAY_WIDTH_M,
     NEIGHBOR_SPACING_M,
     PARENT_DEVICE_HEAD,
     PARENT_DEVICE_RIGHT_HAND,
+    RAY_DRAG_MIN_DISTANCE_M,
     WORLD_POSE_OVERLAY_UNSCALED,
     WORLD_POSE_PARENT_CLEARED_ONLY,
     WORLD_POSE_PARENT_TIMES_LOCAL,
@@ -11,6 +14,7 @@ from steam_frame_mcp.spatial import (
     Chaperone,
     Panel,
     Vec3,
+    apply_ray_drag_stick,
     as_mat34,
     chaperone_from_play_area,
     clamp_to_chaperone,
@@ -18,6 +22,7 @@ from steam_frame_mcp.spatial import (
     compute_staging_point,
     controller_aim_point,
     cursor_first_sequence,
+    cursor_overlay_hit_radius,
     hmd_axes,
     mat34_mul,
     mat34_to_xf,
@@ -26,10 +31,34 @@ from steam_frame_mcp.spatial import (
     overlay_world_xf,
     park_beside_panel,
     point_overlaps_panel,
+    ray_hits_cursor_overlay,
     unscale_mat34,
     world_xf_for_freeze,
     xf_to_mat34,
 )
+
+
+def test_cursor_laser_hit_radius_and_stick_depth() -> None:
+    radius = cursor_overlay_hit_radius()
+    assert radius == pytest.approx(CURSOR_OVERLAY_WIDTH_M * 0.5 + CURSOR_GRAB_PAD_M)
+    cursor = Vec3(0.0, 1.4, -1.0)
+    origin = Vec3(0.0, 1.4, 0.0)
+    hit = ray_hits_cursor_overlay(origin, Vec3(0.0, 0.0, -1.0), cursor)
+    assert hit is not None
+    assert 0.8 < hit < 1.0
+    # Padded sphere is large enough to grab the name-pill corner without pixel aim.
+    corner = Vec3(-0.078, 1.322, 0.0)
+    assert ray_hits_cursor_overlay(corner, Vec3(0.0, 0.0, -1.0), cursor) is not None
+    miss = Vec3(0.32, 1.4, 0.0)
+    assert ray_hits_cursor_overlay(miss, Vec3(0.0, 0.0, -1.0), cursor) is None
+    assert apply_ray_drag_stick(1.0, 0.1, 0.1) == pytest.approx(1.0)
+    pushed = apply_ray_drag_stick(1.0, 1.0, 0.2)
+    assert 1.2 < pushed < 1.4
+    pulled = apply_ray_drag_stick(1.0, -1.0, 0.2)
+    assert 0.6 < pulled < 0.8
+    assert apply_ray_drag_stick(RAY_DRAG_MIN_DISTANCE_M, -1.0, 1.0) == pytest.approx(
+        RAY_DRAG_MIN_DISTANCE_M
+    )
 
 
 def test_panel_avoidance_moves_off_overlapping_panel() -> None:
