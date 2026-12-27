@@ -321,7 +321,12 @@ def quat_normalize(q: Mapping[str, Any]) -> dict[str, float]:
 
 
 def mat34_to_quat(matrix: Sequence[Sequence[float]]) -> dict[str, float]:
-    """Quaternion from an orthonormal OpenVR 3x4 (same convention as ``mat_to_quat``)."""
+    """Quaternion from an OpenVR 3x4 (same convention as ``mat_to_quat``).
+
+    OpenVR bakes the overlay scale into the 3x3 rotation columns, so each column
+    is normalized first; otherwise the quaternion's component ratio is skewed.
+    """
+    matrix, _axis_scale = unscale_mat34(matrix)
     m00, m01, m02 = float(matrix[0][0]), float(matrix[0][1]), float(matrix[0][2])
     m10, m11, m12 = float(matrix[1][0]), float(matrix[1][1]), float(matrix[1][2])
     m20, m21, m22 = float(matrix[2][0]), float(matrix[2][1]), float(matrix[2][2])
