@@ -359,9 +359,11 @@ _CURVATURE_JS = """(function(p) {
 # Native SteamVR window sizing via frame.size.mainPanelHeightOverride, which feeds
 # <frame-node override-pre-resize-main-panel-height> in SteamVR's scenegraph.
 # xfTransform.scale on UndockedOverlay is ignored because Frame mounts the panel
-# under <vsg-transform ignore_parent_scale: true>. Defining an own getter on
-# frame.size persists across Frame re-renders and move_floating_window, and
-# deleting it on reset / scale=1.0 restores the vanilla MobX @computed getter.
+# under <vsg-transform ignore_parent_scale: true>. mainPanelHeightOverride is a
+# non-configurable MobX computed that reads componentProps.forcedUniformDashboardHeight,
+# so the height is set through componentProps (never by redefining the getter). The target
+# is stored on size.defaultComponentProps, which React never rewrites, because the React
+# Frame wrapper reassigns frame.props from its own props after every render.
 _RESIZE_JS = """(function(p) {
   var rootEl = document.getElementById('root');
   if (!rootEl) return {ok: false, error: 'no dashboard root'};
@@ -406,23 +408,54 @@ _RESIZE_JS = """(function(p) {
   walk(fiber);
   if (!frame) return {ok: false, error: 'window frame not found'};
   var sizeObj = frame.size;
-  if (typeof sizeObj._sfBaseHeight !== 'number' || !(sizeObj._sfBaseHeight > 0)) {
-    var curBase = sizeObj.mainPanelHeightOverride;
-    sizeObj._sfBaseHeight = (typeof curBase === 'number' && curBase > 0) ? curBase : 1.5;
+  function isPos(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
+  function readOverride() {
+    var v = sizeObj.mainPanelHeightOverride;
+    return isPos(v) ? v : null;
+  }
+  function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+  // frame.size.mainPanelHeightOverride is a non-configurable MobX @computed own getter:
+  //   visualDockLocation == Theater ? 2
+  //     : componentProps.forcedUniformDashboardHeight ?? undefined
+  // and size.componentProps = { ...size.defaultComponentProps, ...frame.props.componentProps.size }.
+  // Redefining it throws TypeError: Cannot redefine property on live frames.
+  // The React Frame wrapper runs useLayoutEffect(() => C.props = e) after every render, so a
+  // value written only into frame.props is wiped on the next render (moves, dashboard updates).
+  // size.defaultComponentProps is a plain object React never rewrites, so the target height is
+  // stored there (durable) and frame.props is re-assigned (cloned) to make MobX recompute now.
+  var props = frame.props && typeof frame.props === 'object' ? frame.props : {};
+  var cp = props.componentProps && typeof props.componentProps === 'object' ? props.componentProps : {};
+  var cpSize = cp.size && typeof cp.size === 'object' ? cp.size : {};
+  var dcp = sizeObj.defaultComponentProps && typeof sizeObj.defaultComponentProps === 'object'
+    ? sizeObj.defaultComponentProps
+    : {};
+  if (!sizeObj._sfOrigSaved) {
+    var origForced = null;
+    var origInProps = false;
+    var origInDefault = false;
+    if (hasOwn(cpSize, 'forcedUniformDashboardHeight') && cpSize.forcedUniformDashboardHeight != null) {
+      origForced = cpSize.forcedUniformDashboardHeight;
+      origInProps = true;
+    } else if (hasOwn(dcp, 'forcedUniformDashboardHeight') && dcp.forcedUniformDashboardHeight != null) {
+      origForced = dcp.forcedUniformDashboardHeight;
+      origInDefault = true;
+    }
+    sizeObj._sfOrigForcedHeight = origForced;
+    sizeObj._sfOrigInProps = origInProps;
+    sizeObj._sfOrigInDefault = origInDefault;
+    var curBase = readOverride();
+    if (!isPos(sizeObj._sfBaseHeight)) {
+      sizeObj._sfBaseHeight = isPos(origForced) ? origForced : (curBase !== null ? curBase : 1.5);
+    }
+    sizeObj._sfOrigSaved = true;
   }
   var baseHeight = sizeObj._sfBaseHeight;
-  var beforeHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
-    ? sizeObj.mainPanelHeightOverride
-    : baseHeight;
+  var beforeRaw = readOverride();
+  var beforeHeight = beforeRaw !== null ? beforeRaw : baseHeight;
   var beforeScale = beforeHeight / baseHeight;
   var targetHeight = baseHeight;
-  if (p.reset) {
-    try { delete sizeObj.mainPanelHeightOverride; } catch (e) {}
-    try { delete sizeObj._sfScaleOverride; } catch (e) {}
-    targetHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
-      ? sizeObj.mainPanelHeightOverride
-      : baseHeight;
-  } else {
+  var restore = Boolean(p.reset);
+  if (!restore) {
     if (typeof p.widthM === 'number' && p.widthM > 0) {
       var aspect = 16 / 9;
       var content = frame.activePage && frame.activePage.size && frame.activePage.size.latestContentSize;
@@ -441,35 +474,67 @@ _RESIZE_JS = """(function(p) {
     } else if (typeof p.scale === 'number' && p.scale > 0) {
       targetHeight = baseHeight * p.scale;
     }
-    if (Math.abs(targetHeight - baseHeight) < 1e-6) {
-      try { delete sizeObj.mainPanelHeightOverride; } catch (e) {}
-      try { delete sizeObj._sfScaleOverride; } catch (e) {}
+    if (Math.abs(targetHeight - baseHeight) < 1e-6) restore = true;
+  }
+  var origForcedHeight = sizeObj._sfOrigForcedHeight;
+  var origIsNumber = typeof origForcedHeight === 'number';
+  var nextDefault = Object.assign({}, dcp);
+  var nextSize = Object.assign({}, cpSize);
+  if (restore) {
+    if (sizeObj._sfOrigInDefault && origIsNumber) {
+      nextDefault.forcedUniformDashboardHeight = origForcedHeight;
     } else {
-      Object.defineProperty(sizeObj, 'mainPanelHeightOverride', {
-        configurable: true,
-        enumerable: true,
-        get: function() { return targetHeight; }
-      });
-      sizeObj._sfScaleOverride = targetHeight / baseHeight;
+      delete nextDefault.forcedUniformDashboardHeight;
     }
+    if (sizeObj._sfOrigInProps && origIsNumber) {
+      nextSize.forcedUniformDashboardHeight = origForcedHeight;
+    } else {
+      delete nextSize.forcedUniformDashboardHeight;
+    }
+    targetHeight = isPos(origForcedHeight) ? origForcedHeight : baseHeight;
+    try { delete sizeObj._sfScaleOverride; } catch (e) {}
+  } else {
+    nextDefault.forcedUniformDashboardHeight = targetHeight;
+    // frame.props.componentProps.size wins over defaultComponentProps, so keep it in sync
+    // when React supplied its own size props.
+    if (hasOwn(cpSize, 'forcedUniformDashboardHeight') || sizeObj._sfOrigInProps) {
+      nextSize.forcedUniformDashboardHeight = targetHeight;
+    }
+    sizeObj._sfScaleOverride = targetHeight / baseHeight;
   }
-  if (frame.props && typeof frame.props === 'object') {
-    frame.props = Object.assign({}, frame.props);
+  sizeObj.defaultComponentProps = nextDefault;
+  var nextCp = Object.assign({}, cp);
+  if (Object.keys(nextSize).length > 0 || hasOwn(cp, 'size')) {
+    nextCp.size = nextSize;
   }
-  var afterHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
-    ? sizeObj.mainPanelHeightOverride
-    : targetHeight;
-  return {
-    ok: true,
+  frame.props = Object.assign({}, props, {componentProps: nextCp});
+  var afterRaw = readOverride();
+  var applied;
+  var afterHeight;
+  if (restore && !isPos(origForcedHeight)) {
+    // Vanilla Gamescope frames report undefined here; that is the restored native size.
+    applied = afterRaw === null || Math.abs(afterRaw - targetHeight) < 1e-6;
+    afterHeight = afterRaw !== null ? afterRaw : targetHeight;
+  } else {
+    applied = afterRaw !== null && Math.abs(afterRaw - targetHeight) < 1e-6;
+    afterHeight = afterRaw !== null ? afterRaw : targetHeight;
+  }
+  var payload = {
+    ok: applied,
     overlay_key: targetKey,
     frame_id: frame.frameID || null,
     base_height_m: baseHeight,
     before_height_m: beforeHeight,
     after_height_m: afterHeight,
+    new_height_m: afterHeight,
     before_scale: beforeScale,
     scale: afterHeight / baseHeight,
     reset: Boolean(p.reset)
   };
+  if (!applied) {
+    payload.error = 'mainPanelHeightOverride did not reflect the requested height';
+  }
+  return payload;
 })"""
 
 
@@ -1469,9 +1534,11 @@ def resize_js_guards(expression: str) -> dict[str, int]:
     return {
         "memoized_props": expression.find("node.memoizedProps"),
         "state_node_props": expression.find("sn.props && sn.props.frame"),
-        "define_property": expression.find("Object.defineProperty(sizeObj, 'mainPanelHeightOverride'"),
+        "define_property": expression.find("Object.defineProperty"),
         "delete_override": expression.find("delete sizeObj.mainPanelHeightOverride"),
-        "props_rerender": expression.find("frame.props = Object.assign({}, frame.props)"),
+        "forced_height": expression.find("forcedUniformDashboardHeight"),
+        "default_component_props": expression.find("sizeObj.defaultComponentProps = nextDefault"),
+        "props_rerender": expression.find("frame.props = Object.assign({}, props, {componentProps: nextCp})"),
         "associated_keys": expression.find("associatedSummonOverlayKeys"),
         "overlay_key_fallback": expression.find("f.overlayKey === targetKey"),
         "xf_transform_gate": expression.find("'xfTransform' in sn.state"),
