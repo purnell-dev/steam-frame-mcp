@@ -1636,7 +1636,11 @@ def cursor_hide() -> dict[str, Any]:
 
 
 def cursor_set_label(label: str = "") -> dict[str, Any]:
-    """Set the agent name shown in the pill beneath the 3D cursor (name only, no status)."""
+    """Set the agent name shown in the pill beneath the 3D cursor (name only, no status).
+
+    Agents should pick their own short name (1-2 words, about 16 characters max) and set it
+    before or on their first spatial interaction rather than leaving the default "MCP".
+    """
     return _daemon_call("cursor_set_label", {"label": str(label or "")})
 
 
