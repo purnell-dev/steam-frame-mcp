@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -56,9 +58,14 @@ def test_resize_js_guards() -> None:
     guards = cdp.resize_js_guards(expression)
     assert guards["memoized_props"] > 0
     assert guards["state_node_props"] > 0
-    assert guards["define_property"] > 0
-    assert guards["delete_override"] > 0
+    # Live MobX frames expose mainPanelHeightOverride as a non-configurable own getter.
+    assert guards["define_property"] == -1
+    assert guards["delete_override"] == -1
+    assert "Object.defineProperty" not in expression
+    assert guards["forced_height"] > 0
+    assert guards["default_component_props"] > 0
     assert guards["props_rerender"] > 0
+    assert "componentProps.size.forcedUniformDashboardHeight" not in expression
     assert guards["associated_keys"] > 0
     assert guards["overlay_key_fallback"] > 0
     assert guards["xf_transform_gate"] == -1
@@ -272,3 +279,96 @@ def test_resize_inflight_and_cursor_bubble(tmp_path: Path, monkeypatch, mock_cdp
     finally:
         tools.set_client(None)
         daemon.stop()
+
+
+_MOBX_FRAME_HARNESS = r"""
+const fs = require('fs');
+const exprs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const KEY = exprs.scale.match(/"targetKey":"([^"]+)"/)[1];
+function makeFrame(reactProps) {
+  let props = reactProps;
+  const frame = {frameID: 7, associatedSummonOverlayKeys: [KEY], docking: {visualDockLocation: 1}};
+  Object.defineProperty(frame, 'props', {configurable: false, enumerable: true,
+    get() { return props; }, set(v) { props = v; }});
+  const size = {frame: frame, defaultComponentProps: {allowResizing: 2}};
+  Object.defineProperty(size, 'componentProps', {configurable: false, get() {
+    const cp = (frame.props && frame.props.componentProps) || {};
+    return Object.assign({}, size.defaultComponentProps, cp.size || {});
+  }});
+  // Mirrors SteamVR: non-configurable MobX computed own descriptor.
+  Object.defineProperty(size, 'mainPanelHeightOverride', {configurable: false, enumerable: true, get() {
+    if (frame.docking.visualDockLocation === 2) return 2;
+    const f = size.componentProps.forcedUniformDashboardHeight;
+    return f != null ? f : undefined;
+  }});
+  frame.size = size;
+  return frame;
+}
+const reactProps = {title: 'w', componentProps: {tab: {}, closing: {}}};
+const frame = makeFrame(reactProps);
+const fiber = {memoizedProps: {frame: frame}, child: null, sibling: null};
+global.document = {getElementById: () => ({'__reactFiber$x': fiber})};
+const read = () => (frame.size.mainPanelHeightOverride === undefined ? null : frame.size.mainPanelHeightOverride);
+// React's useLayoutEffect reassigns frame.props from its own (size-less) props on every render.
+const rerender = () => { frame.props = reactProps; };
+const out = {};
+function attempt(name, expr) {
+  try { out[name] = eval(expr); } catch (e) { out[name] = {ok: false, thrown: String(e)}; }
+  out[name + '_read'] = read();
+}
+attempt('scale', exprs.scale);
+rerender();
+out.scale_after_rerender = read();
+attempt('width', exprs.width);
+rerender();
+out.width_after_rerender = read();
+attempt('reset', exprs.reset);
+out.reset_default = frame.size.defaultComponentProps.forcedUniformDashboardHeight === undefined;
+attempt('again', exprs.scale);
+attempt('scale_one', exprs.scale_one);
+out.scale_one_default = frame.size.defaultComponentProps.forcedUniformDashboardHeight === undefined;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_resize_js_runs_on_non_configurable_mobx_getter(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    key = SPAWNED_KEY
+    exprs = {
+        "scale": cdp._build_resize_expression(key, scale=0.5),
+        "width": cdp._build_resize_expression(key, width_m=1.0),
+        "reset": cdp._build_resize_expression(key, reset=True),
+        "scale_one": cdp._build_resize_expression(key, scale=1.0),
+    }
+    for expression in exprs.values():
+        assert "Object.defineProperty" not in expression
+        assert "forcedUniformDashboardHeight" in expression
+    expr_path = tmp_path / "exprs.json"
+    expr_path.write_text(json.dumps(exprs))
+    harness = tmp_path / "harness.js"
+    harness.write_text(_MOBX_FRAME_HARNESS)
+    proc = subprocess.run(
+        [node, str(harness), str(expr_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    out = json.loads(proc.stdout)
+    assert out["scale"]["ok"] is True, out["scale"]
+    assert out["scale"]["new_height_m"] == pytest.approx(0.75)
+    assert out["scale_read"] == pytest.approx(0.75)
+    assert out["scale_after_rerender"] == pytest.approx(0.75)
+    assert out["width"]["ok"] is True, out["width"]
+    assert out["width"]["new_height_m"] == pytest.approx(1.0 / (16.0 / 9.0))
+    assert out["width_after_rerender"] == pytest.approx(1.0 / (16.0 / 9.0))
+    assert out["reset"]["ok"] is True, out["reset"]
+    assert out["reset"]["scale"] == pytest.approx(1.0)
+    assert out["reset_read"] is None
+    assert out["reset_default"] is True
+    assert out["again"]["ok"] is True
+    assert out["scale_one"]["ok"] is True, out["scale_one"]
+    assert out["scale_one_read"] is None
+    assert out["scale_one_default"] is True
