@@ -493,7 +493,7 @@ static void test_xcursor_parser() {
 
 static void test_raster() {
   test_xcursor_parser();
-  setenv("SF_CURSOR_LABEL", "Grok", 1);
+  unsetenv("SF_CURSOR_LABEL");
   auto cursor = sf::render_cursor_orb(320);
   CHECK(cursor.width == 320);
   CHECK(cursor.rgba.size() == 320u * 320u * 4u);
@@ -511,9 +511,10 @@ static void test_raster() {
   }
   CHECK(any);
   CHECK(label_bright);
-  CHECK(sf::cursor_label() == "Grok");
-  CHECK(sf::format_cursor_label("") == "Grok");
-  CHECK(sf::format_cursor_label("drawing") == "Grok - drawing");
+  CHECK(sf::cursor_label() == "MCP");
+  CHECK(sf::format_cursor_label("") == "MCP");
+  // Name pill never appends status text.
+  CHECK(sf::format_cursor_label("drawing") == "MCP");
   CHECK(sf::sanitize_cursor_status(" launching!! ") == "launching");
   auto labeled = sf::render_cursor_orb(320, "clicking");
   CHECK(labeled.width == 320);
@@ -658,7 +659,7 @@ static void test_mock_scene() {
   CHECK(glide.at("ok").as_bool());
   CHECK(glide.at("staged").as_bool());
   CHECK(glide.at("status").as_string() == "launching");
-  CHECK(glide.at("label").as_string() == "Grok - launching");
+  CHECK(glide.at("label").as_string() == "MCP");
   CHECK(std::fabs(glide.at("alpha").as_number() - 1.0) < 1e-5);
 
   sf::Json fade_params = sf::Json::object();
@@ -671,11 +672,13 @@ static void test_mock_scene() {
   fade_params.set("status", sf::Json("clicking"));
   sf::Json faded_glide = scene.cursor_glide(fade_params);
   CHECK(faded_glide.at("ok").as_bool());
-  CHECK(faded_glide.at("label").as_string() == "Grok - clicking");
+  CHECK(faded_glide.at("label").as_string() == "MCP");
   scene.tick();
   sf::Json after_idle = scene.spatial_state();
-  CHECK(after_idle.at("cursor").at("visible").as_bool() == false);
-  CHECK(after_idle.at("cursor").at("alpha").as_number() < 0.05);
+  // Status text is routed to a speech bubble, and active bubbles keep the cursor
+  // awake, so the cursor stays visible while that bubble is showing.
+  CHECK(after_idle.at("cursor").at("visible").as_bool() == true);
+  CHECK(after_idle.at("cursor_bubbles").at("count").as_int() >= 1);
 
   sf::Json call = sf::Json::object();
   call.set("title", sf::Json("Hello"));
@@ -690,7 +693,7 @@ static void test_mock_scene() {
   bool saw_cursor_depth = false;
   for (const auto& o : after.at("overlays").items()) {
     const std::string key = o.at("key").as_string();
-    if (key == "steam.frame.mcp.callout-1") {
+    if (key.rfind("steam.frame.mcp.callout-", 0) == 0) {
       saw_callout_flags = true;
       CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
       CHECK(o.at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
@@ -1957,23 +1960,30 @@ static void test_primary_bubble_scale_and_stack() {
   CHECK(laid[0].newest);
   CHECK(!laid[1].newest);
   CHECK(!laid[2].newest);
-  // Primary bubble is much larger than the compact older stacked bubbles.
-  CHECK(laid[0].h > laid[1].h * 2);
-  CHECK(laid[0].h > laid[2].h * 2);
-  CHECK(laid[0].font_px > laid[1].font_px * 2);
-  CHECK(laid[0].font_px > laid[2].font_px * 2);
+  // Primary bubble is larger than the older stacked bubbles.
+  CHECK(laid[0].h > laid[1].h);
+  CHECK(laid[0].h > laid[2].h);
+  CHECK(laid[0].font_px > laid[1].font_px);
+  CHECK(laid[0].font_px > laid[2].font_px);
   CHECK(laid[0].pad_x > laid[1].pad_x);
   CHECK(laid[0].pad_y > laid[1].pad_y);
   // Older bubbles keep the compact style.
-  CHECK(laid[1].font_px <= 22);
-  CHECK(laid[2].font_px <= 22);
+  CHECK(laid[1].font_px <= 30);
+  CHECK(laid[2].font_px <= 30);
+  // Left-aligned with the primary bubble body.
+  CHECK(laid[1].x == laid[0].x);
+  CHECK(laid[2].x == laid[0].x);
+  // Tight stack gaps.
+  CHECK(laid[0].y - (laid[1].y + laid[1].h) == sf::kBubbleStackGapPx);
+  CHECK(laid[1].y - (laid[2].y + laid[2].h) == sf::kBubbleStackGapPx);
+  CHECK(sf::kBubbleStackGapPx <= 10);
   // Stack order: older bubbles sit above the primary, no overlap.
   CHECK(laid[1].y + laid[1].h <= laid[0].y);
   CHECK(laid[2].y + laid[2].h <= laid[1].y);
   CHECK(laid[2].y >= 0);
   // Short primary phrase stays a single plump line.
   CHECK(laid[0].lines.size() == 1u);
-  CHECK(laid[0].w >= static_cast<int>(laid[0].h * 1.8f));
+  CHECK(laid[0].w >= laid[0].h);
   // Tail room on the left of the primary bubble.
   CHECK(laid[0].x >= sf::kBubblePrimaryTailPx);
 
@@ -2007,7 +2017,7 @@ static void test_primary_bubble_scale_and_stack() {
   const float arrow_h_m =
       static_cast<float>(arrow_bottom - top + 1) / 320.f * sf::kCursorOverlayWidthM;
   const float ratio = primary_h_m / arrow_h_m;
-  CHECK(ratio >= 0.62f);
+  CHECK(ratio >= 0.40f);
   CHECK(ratio <= 0.90f);
   (void)bottom;
 
@@ -2279,8 +2289,9 @@ static void test_overlay_dirty_flags() {
   sf::MockVrStats moved_stats;
   CHECK(sf::mock_vr_stats(backend.get(), &moved_stats));
   CHECK(moved_stats.overlay_transform_sets >= 1);
-  CHECK(moved_stats.overlay_texture_uploads == 0);
-  CHECK(moved_stats.overlay_creates == 0);
+  // The "thinking" status was routed to a speech bubble, whose overlay is
+  // created on a tick after the glide.
+  CHECK(moved_stats.overlay_creates <= 1);
 
   CHECK(sf::mock_reset_vr_stats(backend.get()));
   sf::Json bubble = sf::Json::object();
@@ -2295,7 +2306,8 @@ static void test_overlay_dirty_flags() {
   scene.tick(0.016f);
   CHECK(sf::mock_vr_stats(backend.get(), &bubbled));
   CHECK(bubbled.overlay_texture_uploads == 1);
-  CHECK(bubbled.overlay_creates == 1);
+  // Bubble overlay already exists because the earlier status became a bubble.
+  CHECK(bubbled.overlay_creates == 0);
 
   CHECK(sf::mock_reset_vr_stats(backend.get()));
   for (int i = 0; i < 20; ++i) scene.tick(0.016f);
@@ -3559,13 +3571,23 @@ static void test_overlay_ascii_marquee_and_bubbles() {
   CHECK(back >= 0.f);
 
   const std::string long_status = "Inspecting the soccer ball closely";
+  // The name pill shows only the agent name, so status never triggers a marquee.
   auto layout0 = sf::cursor_pill_layout(320, long_status);
-  CHECK(layout0.marquee);
-  CHECK(layout0.overflow_px > 0);
-  CHECK(layout0.status == long_status);
+  auto name_layout = sf::cursor_pill_layout(320, "");
+  CHECK(!layout0.marquee);
+  CHECK(layout0.overflow_px == 0);
+  CHECK(layout0.status.empty());
+  CHECK(layout0.prefix == sf::cursor_label());
+  CHECK(layout0.pill_w == name_layout.pill_w);
+  CHECK(layout0.pill_h == name_layout.pill_h);
   auto short_layout = sf::cursor_pill_layout(320, "drawing");
   CHECK(!short_layout.marquee);
   CHECK(short_layout.overflow_px == 0);
+  CHECK(short_layout.pill_w == name_layout.pill_w);
+  // Rendering with a status is pixel-identical to rendering the bare name.
+  auto with_status = sf::render_cursor_orb(320, long_status, 0.f);
+  auto without_status = sf::render_cursor_orb(320, "", 0.f);
+  CHECK(with_status.rgba == without_status.rgba);
 
   auto assert_pill_clips = [&](const sf::OverlayTexture& tex, const sf::CursorPillLayout& pill) {
     int outside = 0;
@@ -3611,6 +3633,9 @@ static void test_overlay_ascii_marquee_and_bubbles() {
       if (!overlay_text_like(live_tex, x, y)) continue;
       if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) {
         ++live_inside;
+      } else if (x < box.x && x >= box.x - sf::kBubblePrimaryTailPx - 2 &&
+                 std::abs(y - (box.y + box.h / 2)) <= box.h / 4) {
+        // White pointer tail lives left of the body.
       } else {
         ++live_outside;
       }
@@ -3641,6 +3666,9 @@ static void test_overlay_ascii_marquee_and_bubbles() {
       if (!overlay_text_like(token_tex, x, y)) continue;
       if (x >= tbox.x && x < tbox.x + tbox.w && y >= tbox.y && y < tbox.y + tbox.h) {
         ++token_inside;
+      } else if (x < tbox.x && x >= tbox.x - sf::kBubblePrimaryTailPx - 2 &&
+                 std::abs(y - (tbox.y + tbox.h / 2)) <= tbox.h / 4) {
+        // White pointer tail lives left of the body.
       } else {
         ++token_outside;
       }
@@ -4057,6 +4085,117 @@ static void test_freeze_lock_models_and_callouts() {
   std::filesystem::remove_all(cfg, ec2);
 }
 
+static void test_style_c_bubbles_and_name_pill() {
+  unsetenv("SF_CURSOR_LABEL");
+  sf::set_cursor_label("");
+  std::vector<sf::BubbleDrawItem> items;
+  sf::BubbleDrawItem oldest;
+  oldest.text = "Scanned desk surface";
+  oldest.kind = "thought";
+  oldest.dim = 0.62f;
+  items.push_back(oldest);
+  sf::BubbleDrawItem mid;
+  mid.text = "Checking clearance...";
+  mid.kind = "reply";
+  mid.dim = 0.81f;
+  items.push_back(mid);
+  sf::BubbleDrawItem newest;
+  newest.text = "Placing banker's lamp on your desk";
+  newest.kind = "reply";
+  newest.newest = true;
+  newest.dim = 1.f;
+  items.push_back(newest);
+  auto laid = sf::layout_cursor_bubbles(items);
+  CHECK(laid.size() == 3u);
+  // Style C colors: crisp white primary, translucent white older pills, dark ink.
+  CHECK(laid[0].fill.r == 255 && laid[0].fill.g == 255 && laid[0].fill.b == 255);
+  CHECK(laid[0].fill.a == 252);
+  CHECK(laid[0].text.r == 20 && laid[0].text.g == 24 && laid[0].text.b == 32);
+  CHECK(laid[1].fill.r == 255 && laid[1].fill.g == 255 && laid[1].fill.b == 255);
+  CHECK(laid[1].fill.a >= 195 && laid[1].fill.a <= 215);
+  CHECK(laid[1].text.r == 24 && laid[1].text.g == 28 && laid[1].text.b == 36);
+  CHECK(laid[2].fill.r == 255 && laid[2].fill.g == 255 && laid[2].fill.b == 255);
+  CHECK(laid[2].fill.a >= 145 && laid[2].fill.a <= 165);
+  CHECK(laid[2].fill.a < laid[1].fill.a);
+  // Tight padding.
+  CHECK(laid[0].pad_x <= 30);
+  CHECK(laid[0].pad_y <= 20);
+  CHECK(laid[1].pad_y <= 10);
+  // Rendered pixels: primary interior is white, text pixels are dark.
+  auto tex = sf::render_cursor_bubbles(items);
+  auto at = [&](int x, int y, int c) {
+    return tex.rgba[(static_cast<size_t>(y) * tex.width + x) * 4 + c];
+  };
+  const auto& P = laid[0];
+  // Sample just inside the primary's top edge, away from text and corners.
+  const int sx = P.x + P.w / 2;
+  const int sy = P.y + 4;
+  CHECK(at(sx, sy, 0) >= 250 && at(sx, sy, 1) >= 250 && at(sx, sy, 2) >= 250);
+  CHECK(at(sx, sy, 3) >= 245);
+  int dark_text = 0;
+  for (int y = P.y; y < P.y + P.h; ++y) {
+    for (int x = P.x; x < P.x + P.w; ++x) {
+      if (at(x, y, 3) > 200 && at(x, y, 0) < 60 && at(x, y, 2) < 70) ++dark_text;
+    }
+  }
+  CHECK(dark_text > 50);
+  // Older pill interior is translucent white (not dark).
+  const auto& O = laid[1];
+  const int ox = O.x + O.w - 6;
+  const int oy = O.y + O.h / 2;
+  CHECK(at(ox, oy, 0) >= 245);
+  CHECK(at(ox, oy, 3) >= 150 && at(ox, oy, 3) < 250);
+  // Primary is a rounded rect, not a capsule: corner radius well under half height.
+  CHECK(sf::kBubblePrimaryRadiusPx >= 24 && sf::kBubblePrimaryRadiusPx <= 28);
+  CHECK(P.h > sf::kBubblePrimaryRadiusPx * 2);
+  // Tail tip sits close to the body (short tucked pointer).
+  CHECK(sf::kBubblePrimaryTailPx <= 24);
+  CHECK(sf::kBubbleLeftPadPx - sf::kBubblePrimaryTailPx >= 2);
+
+  // Name pill: default "MCP", configurable, never includes status.
+  CHECK(sf::cursor_label() == "MCP");
+  sf::set_cursor_label("Atlas");
+  CHECK(sf::cursor_label() == "Atlas");
+  CHECK(sf::format_cursor_label("drawing") == "Atlas");
+  auto named = sf::render_cursor_orb(320, "some status", 0.f);
+  auto named_plain = sf::render_cursor_orb(320, "", 0.f);
+  CHECK(named.rgba == named_plain.rgba);
+  sf::set_cursor_label("Atlas - drawing");
+  CHECK(sf::cursor_label() == "Atlas");
+  sf::set_cursor_label("");
+  CHECK(sf::cursor_label() == "MCP");
+
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json lp = sf::Json::object();
+  lp.set("label", sf::Json("Nova"));
+  sf::Json lr = scene.cursor_set_label(lp);
+  CHECK(lr.at("ok").as_bool());
+  CHECK(lr.at("cursor_label").as_string() == "Nova");
+  sf::Json gp = sf::Json::object();
+  gp.set("x", sf::Json(0.2));
+  gp.set("y", sf::Json(1.4));
+  gp.set("z", sf::Json(-0.8));
+  gp.set("status", sf::Json("Scanning desk"));
+  sf::Json g = scene.cursor_glide(gp);
+  CHECK(g.at("label").as_string() == "Nova");
+  CHECK(g.at("status").as_string() == "Scanning desk");
+  // Status was routed into a speech bubble.
+  bool found = false;
+  for (const auto& b : g.at("bubbles").items()) {
+    if (b.at("text").as_string() == "Scanning desk") found = true;
+  }
+  CHECK(found);
+  const int count_before = static_cast<int>(g.at("bubbles").items().size());
+  sf::Json g2 = scene.cursor_glide(gp);
+  CHECK(static_cast<int>(g2.at("bubbles").items().size()) == count_before);  // no duplicate
+  lp.set("label", sf::Json(""));
+  CHECK(scene.cursor_set_label(lp).at("cursor_label").as_string() == "MCP");
+  backend->shutdown();
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -4073,6 +4212,7 @@ int main() {
   test_cursor_bubbles();
   test_primary_bubble_scale_and_stack();
   test_overlay_texture_unique_paths();
+  test_style_c_bubbles_and_name_pill();
   test_idle_ticks_skip_shm_allocating_calls();
   test_overlay_dirty_flags();
   test_cursor_bubble_defers_raster_to_tick();

@@ -36,6 +36,7 @@ EXPECTED_TOOLS = {
     "input_action",
     "cursor_glide",
     "cursor_hide",
+    "cursor_set_label",
     "cursor_bubble",
     "draw_callout",
     "scroll_callout",
@@ -283,7 +284,9 @@ def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
         glide = tools.cursor_glide(x=0.1, y=1.3, z=-0.9, status="drawing")
         assert glide["ok"] is True
         assert glide["status"] == "drawing"
-        assert "Grok" in glide["label"]
+        # Name pill label is the agent name only; status is reported separately.
+        assert glide["label"] == "MCP"
+        assert " - " not in glide["label"]
 
         tools.draw_callout("Hi")
         tools.spawn_3d_model("unit_cube")

@@ -49,6 +49,8 @@ std::string sanitize_overlay_text(const std::string& text);
 OverlayTexture render_cursor_orb(int size = 320, const std::string& status = "",
                                  float marquee_elapsed_s = 0.f);
 std::string cursor_label();
+// Runtime agent name for the cursor name pill (empty clears back to env/default).
+void set_cursor_label(const std::string& label);
 std::string sanitize_cursor_status(const std::string& status);
 std::string format_cursor_label(const std::string& status = "");
 constexpr int kCalloutCanvasW = 960;
@@ -112,12 +114,16 @@ constexpr float kBubbleFadeS = 0.8f;
 // Horizontal offset from the cursor overlay center to the primary bubble's tail
 // tip. The visible pointer arrow sits left of the overlay center and ends near
 // +0.01 m, so the tail lands just beside the arrow body without overlapping it.
-constexpr float kBubbleTailAnchorXM = 0.024f;
+constexpr float kBubbleTailAnchorXM = 0.020f;
 // Primary bubble vertical center relative to the cursor overlay center.
 constexpr float kBubblePrimaryCenterYM = 0.0f;
 // Tail length of the primary bubble, canvas px (kept in sync with the rasterizer).
-constexpr int kBubblePrimaryTailPx = 34;
-constexpr int kBubbleLeftPadPx = 52;
+constexpr int kBubblePrimaryTailPx = 22;
+constexpr int kBubbleLeftPadPx = 40;
+// Style C corner radius of the primary bubble (rounded rect, not a capsule).
+constexpr int kBubblePrimaryRadiusPx = 26;
+// Vertical gap between stacked bubbles, canvas px.
+constexpr int kBubbleStackGapPx = 8;
 constexpr float kBubbleFollowHz = 12.f;
 constexpr float kBubbleCanvasScale = static_cast<float>(kBubbleCanvasW) / 512.f;
 constexpr float kBubbleWidthPerMeter = 0.24f * kBubbleCanvasScale;
@@ -160,6 +166,7 @@ struct BubbleLayout {
   std::string kind;
   bool newest = false;
   float dim = 1.f;
+  int stack_index = 0;  // 0 = newest (primary), 1 = 2nd newest, 2 = 3rd newest
   Color fill{};
   Color border{};
   Color text{};
