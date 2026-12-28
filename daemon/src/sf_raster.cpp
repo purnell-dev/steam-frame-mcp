@@ -696,7 +696,12 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     }
     const std::string raw =
         typing ? std::string("* * *") : (item.text.empty() ? std::string(" ") : item.text);
-    const int max_w = std::max(32, width - left_pad - right_pad);
+    int max_w = std::max(32, width - left_pad - right_pad);
+    if (item.newest) {
+      // Keep a long primary phrase from becoming a screen-wide banner: wrap it
+      // onto extra lines past ~62% of the canvas instead.
+      max_w = std::min(max_w, std::max(240, width * 62 / 100));
+    }
     const int inner_w = std::max(8, max_w - L.pad_x * 2);
     L.lines = wrap_bubble_text_to_width(raw, inner_w, L.font_px, L.bold, kBubbleMaxLines);
     if (L.lines.empty()) L.lines.emplace_back(typing ? "* * *" : " ");
