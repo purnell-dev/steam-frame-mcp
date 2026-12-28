@@ -3,7 +3,18 @@
 [![Version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/purnell-dev/steam-frame-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and C++ OpenVR spatial daemon for stock **Valve Steam Frame** (SteamOS ARM64, SteamVR, Gamescope `PerAppId`).
+A **tiny, lightweight, bloat-free** [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and host-native C++ OpenVR spatial daemon for **stock, vanilla OEM Valve Steam Frame** (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No custom OS hacks, no containers, no root, and no game-engine bloat — yet **remarkably flexible and capable**: give any MCP agent mixed-reality vision, real metric depth, floating native Linux/KDE/web windows, interactive 3D models, spatial callout cards, and a live 3D cursor avatar directly in your room.
+
+<table>
+  <tr>
+    <td width="25%" align="center"><img src="docs/images/demo-kitchen.png" alt="Kitchen recipe card, 3D lobster bisque bowl, and cursor bubbles" width="100%" /></td>
+    <td width="25%" align="center"><img src="docs/images/demo-chemistry-desk.png" alt="Chemistry study card with 3D caffeine, DNA helix, and NaCl models" width="100%" /></td>
+    <td width="25%" align="center"><img src="docs/images/demo-bike-hud.png" alt="First-person bike HUD with floating YouTube and Google Maps windows" width="100%" /></td>
+    <td width="25%" align="center"><img src="docs/images/demo-kde-workstation.png" alt="2x2 KDE Wayland virtual desktop workstation floating above desk" width="100%" /></td>
+  </tr>
+</table>
+
+<p align="center"><em>Screenshots of real Frame MCP visualizations over simulated backdrops</em></p>
 
 **Design philosophy:** Zero containers, zero Flatpak/Distrobox/Docker, zero root required, and zero game-engine bloat. `steam-frame-mcp` talks directly to SteamVR's own OpenVR runtime, `IVRMailbox_002` SceneGraph compositor, Gamescope Wayland/X11 overlays, and `libei` input socket so any MCP-capable agent can see your mixed-reality FOV, measure real metric depth, launch floating windows, and place interactive, grab-and-throwable 3D objects directly in your room.
 
