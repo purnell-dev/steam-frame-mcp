@@ -16,9 +16,16 @@ A **tiny, lightweight, bloat-free** [Model Context Protocol (MCP)](https://model
 
 <p align="center"><em>Screenshots of real Frame MCP visualizations over simulated backdrops</em></p>
 
-**Design philosophy:** Zero containers, zero Flatpak/Distrobox/Docker, zero root required, and zero game-engine bloat. `steam-frame-mcp` talks directly to SteamVR's own OpenVR runtime, `IVRMailbox_002` SceneGraph compositor, Gamescope Wayland/X11 overlays, and `libei` input socket so any MCP-capable agent can see your mixed-reality FOV, measure real metric depth, launch floating windows, and place interactive, grab-and-throwable 3D objects directly in your room.
+**Design philosophy:** Zero containers, zero Flatpak/Distrobox/Docker, zero root required, and zero game-engine bloat. The server layer is built on **FastMCP**, the lightweight Python MCP framework, alongside the host-native C++ OpenVR daemon. `steam-frame-mcp` talks directly to SteamVR's own OpenVR runtime, `IVRMailbox_002` SceneGraph compositor, Gamescope Wayland/X11 overlays, and `libei` input socket so any MCP-capable agent can see your mixed-reality FOV, measure real metric depth, launch floating windows, and place interactive, grab-and-throwable 3D objects directly in your room.
 
 ---
+
+## Install / Uninstall
+
+```sh
+git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-mcp && ./scripts/install-on-frame.sh
+./scripts/uninstall.sh
+```
 
 ## Architecture
 
@@ -166,7 +173,7 @@ A **tiny, lightweight, bloat-free** [Model Context Protocol (MCP)](https://model
 
 ---
 
-## Quickstart (On Steam Frame, No Root)
+## Instructions
 
 Clone the repository on your Steam Frame and run the user-level installer:
 
