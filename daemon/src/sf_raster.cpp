@@ -304,6 +304,11 @@ std::string format_cursor_label(const std::string& status) {
   return cursor_label();
 }
 
+// Arrow bottom-left tip and pill gap on the 320 px cursor canvas (cursor_grok.png).
+constexpr int kCursorPillTuckTipX = 52;
+constexpr int kCursorPillTuckTipY = 214;
+constexpr int kCursorPillTuckGapX = 14;
+
 CursorPillLayout cursor_pill_layout(int size, const std::string& status) {
   CursorPillLayout L;
   L.size = std::max(32, size);
@@ -340,8 +345,31 @@ CursorPillLayout cursor_pill_layout(int size, const std::string& status) {
     L.status_window_w = std::max(0, inner_max - L.prefix_w);
     L.overflow_px = std::max(0, L.status_w - L.status_window_w);
   }
-  L.pill_x = (L.size - L.pill_w) / 2;
-  L.pill_y = L.size - L.pill_h - 8;
+  // Tucked name pill (approved mockup, 320 px canvas): the pill's top edge sits
+  // on the arrow's bottom-left tip row (tip at (52, 214)), and its left edge is
+  // anchored 14 px right of that tip (pill_x = 66). The pill grows to the right
+  // as the agent name gets longer; it is never re-centered. Scaled with size.
+  const auto scaled = [&](int px_at_320) { return (px_at_320 * L.size + 160) / 320; };
+  L.pill_x = scaled(kCursorPillTuckTipX + kCursorPillTuckGapX);
+  L.pill_y = scaled(kCursorPillTuckTipY);
+  // Keep the pill (plus its 1 px outline) inside the texture's right edge with
+  // the same 8 px margin the old bottom-centered pill kept.
+  const int right_limit = L.size - scaled(8) - 1;
+  const int tucked_max_w = std::max(1, right_limit - L.pill_x);
+  if (L.pill_w > tucked_max_w) {
+    // Longer names shrink (below the usual minimum if needed) until the whole
+    // name fits to the right of the anchor instead of being clipped.
+    const int fit_floor_px = std::max(6, L.size / 40);
+    while (L.text_px > fit_floor_px &&
+           type_text_width(full, L.text_px, true) + L.pad_x * 2 > tucked_max_w) {
+      L.text_px -= 1;
+    }
+    L.prefix_w = type_text_width(L.prefix, L.text_px, true);
+    L.status_w = type_text_width(L.status, L.text_px, true);
+    L.pill_h = type_line_height(L.text_px, true) + L.pad_y * 2;
+    L.pill_w = std::min(tucked_max_w, L.prefix_w + L.status_w + L.pad_x * 2);
+  }
+  L.max_pill_w = tucked_max_w;
   L.status_x = L.pill_x + L.pad_x + L.prefix_w;
   return L;
 }
@@ -467,8 +495,21 @@ OverlayTexture render_cursor_orb(int size, const std::string& status, float marq
 
   const CursorPillLayout pill = cursor_pill_layout(size, status);
   const bool has_label = !pill.prefix.empty();
+  // Arrow placement keeps the pre-tuck label band, derived from the pill height
+  // the name would have had in the old bottom-centered layout, so the arrow
+  // (and its tip) never moves because of the tucked pill or its text shrink.
+  int band_text_px = size >= 280 ? 32 : (size >= 160 ? 20 : 13);
+  {
+    const int legacy_max_pill_w = size - 16;
+    const int legacy_min_px = size >= 280 ? 18 : (size >= 160 ? 14 : 11);
+    while (band_text_px > legacy_min_px &&
+           type_text_width(pill.prefix + pill.status, band_text_px, true) + pill.pad_x * 2 >
+               legacy_max_pill_w) {
+      band_text_px -= 1;
+    }
+  }
   const int label_band =
-      has_label ? std::max(24, type_line_height(pill.text_px, true) + pill.pad_y * 2 + 10) : 0;
+      has_label ? std::max(24, type_line_height(band_text_px, true) + pill.pad_y * 2 + 10) : 0;
   const int avail_h = std::max(8, size - label_band - 8);
   const int avail_w = size - 12;
   float scale = std::min(static_cast<float>(avail_w) / static_cast<float>(std::max(1, pointer.width)),
