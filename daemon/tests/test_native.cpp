@@ -5,6 +5,7 @@
 #include "sf_math.hpp"
 #include "sf_physics.hpp"
 #include "sf_png.hpp"
+#include "sf_overlay_tex.hpp"
 #include "sf_raster.hpp"
 #include "sf_rpc.hpp"
 #include "sf_scene.hpp"
@@ -25,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -561,9 +563,9 @@ static void test_raster() {
   CHECK(std::fabs(sf::bubble_fade_alpha(2.f) - 1.f) < 1e-5f);
   CHECK(std::fabs(sf::bubble_fade_alpha(0.4f) - 0.5f) < 1e-5f);
   CHECK(sf::bubble_fade_alpha(0.f) < 1e-5f);
-  CHECK(std::fabs(sf::bubble_overlay_width_m(0.5f) - 0.22f) < 1e-5f);
-  CHECK(std::fabs(sf::bubble_overlay_width_m(1.5f) - 0.36f) < 1e-5f);
-  CHECK(std::fabs(sf::bubble_overlay_width_m(4.f) - 0.55f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(0.5f) - 0.55f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(1.5f) - 0.90f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(4.f) - 1.375f) < 1e-5f);
 
   std::vector<sf::BubbleDrawItem> items;
   sf::BubbleDrawItem thought;
@@ -579,9 +581,9 @@ static void test_raster() {
   reply.dim = 1.f;
   items.push_back(reply);
   auto bubbles = sf::render_cursor_bubbles(items);
-  CHECK(bubbles.width == 512);
+  CHECK(bubbles.width == 1280);
   CHECK(bubbles.height == 640);
-  CHECK(bubbles.rgba.size() == 512u * 640u * 4u);
+  CHECK(bubbles.rgba.size() == 1280u * 640u * 4u);
   bool bubble_px = false;
   for (size_t i = 0; i + 3 < bubbles.rgba.size(); i += 4) {
     if (bubbles.rgba[i + 3] > 80) {
@@ -1927,6 +1929,138 @@ static void test_obj_aabb_pivot_and_surface_spawn() {
   backend->shutdown();
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
+}
+
+
+static void test_primary_bubble_scale_and_stack() {
+  std::vector<sf::BubbleDrawItem> items;
+  sf::BubbleDrawItem oldest;
+  oldest.text = "Drawing callout...";
+  oldest.kind = "thought";
+  oldest.dim = 0.62f;
+  items.push_back(oldest);
+  sf::BubbleDrawItem mid;
+  mid.text = "Placing lamp...";
+  mid.kind = "reply";
+  mid.dim = 0.81f;
+  items.push_back(mid);
+  sf::BubbleDrawItem newest;
+  newest.text = "Hey!!";
+  newest.kind = "thought";
+  newest.newest = true;
+  newest.dim = 1.f;
+  items.push_back(newest);
+
+  auto laid = sf::layout_cursor_bubbles(items);
+  CHECK(laid.size() == 3u);
+  // laid[0] is the newest (bottom-most) bubble.
+  CHECK(laid[0].newest);
+  CHECK(!laid[1].newest);
+  CHECK(!laid[2].newest);
+  // Primary bubble is much larger than the compact older stacked bubbles.
+  CHECK(laid[0].h > laid[1].h * 2);
+  CHECK(laid[0].h > laid[2].h * 2);
+  CHECK(laid[0].font_px > laid[1].font_px * 2);
+  CHECK(laid[0].font_px > laid[2].font_px * 2);
+  CHECK(laid[0].pad_x > laid[1].pad_x);
+  CHECK(laid[0].pad_y > laid[1].pad_y);
+  // Older bubbles keep the compact style.
+  CHECK(laid[1].font_px <= 22);
+  CHECK(laid[2].font_px <= 22);
+  // Stack order: older bubbles sit above the primary, no overlap.
+  CHECK(laid[1].y + laid[1].h <= laid[0].y);
+  CHECK(laid[2].y + laid[2].h <= laid[1].y);
+  CHECK(laid[2].y >= 0);
+  // Short primary phrase stays a single plump line.
+  CHECK(laid[0].lines.size() == 1u);
+  CHECK(laid[0].w >= static_cast<int>(laid[0].h * 1.8f));
+  // Tail room on the left of the primary bubble.
+  CHECK(laid[0].x >= sf::kBubblePrimaryTailPx);
+
+  // Primary bubble height relative to the cursor arrow (~0.65x-0.85x) at a
+  // typical 1.4 m viewing distance, in world meters.
+  const float dist = 1.4f;
+  const float bubble_w_m = sf::bubble_overlay_width_m(dist);
+  const float m_per_px = bubble_w_m / static_cast<float>(sf::kBubbleCanvasW);
+  const float primary_h_m = static_cast<float>(laid[0].h) * m_per_px;
+  auto cursor = sf::render_cursor_orb(320, "", 0.f);
+  int top = cursor.height, bottom = -1;
+  for (int y = 0; y < cursor.height; ++y) {
+    for (int x = 0; x < cursor.width; ++x) {
+      if (cursor.rgba[(static_cast<size_t>(y) * cursor.width + x) * 4 + 3] > 40) {
+        top = std::min(top, y);
+        bottom = std::max(bottom, y);
+        break;
+      }
+    }
+  }
+  // Arrow body ends above the label band; measure the arrow only (rows < 275).
+  int arrow_bottom = -1;
+  for (int y = 0; y < std::min(cursor.height, 275); ++y) {
+    for (int x = 0; x < cursor.width; ++x) {
+      if (cursor.rgba[(static_cast<size_t>(y) * cursor.width + x) * 4 + 3] > 40) {
+        arrow_bottom = y;
+        break;
+      }
+    }
+  }
+  const float arrow_h_m =
+      static_cast<float>(arrow_bottom - top + 1) / 320.f * sf::kCursorOverlayWidthM;
+  const float ratio = primary_h_m / arrow_h_m;
+  CHECK(ratio >= 0.62f);
+  CHECK(ratio <= 0.90f);
+  (void)bottom;
+
+  auto tex = sf::render_cursor_bubbles(items);
+  CHECK(tex.width == sf::kBubbleCanvasW);
+  CHECK(tex.height == sf::kBubbleCanvasH);
+  int opaque = 0;
+  for (size_t i = 3; i < tex.rgba.size(); i += 4) {
+    if (tex.rgba[i] > 80) ++opaque;
+  }
+  CHECK(opaque > 0);
+  // Tail pixels exist left of the primary bubble body.
+  int tail_px = 0;
+  const int tail_row = laid[0].y + laid[0].h / 2;
+  for (int x = 0; x < laid[0].x - 4; ++x) {
+    if (tex.rgba[(static_cast<size_t>(tail_row) * tex.width + x) * 4 + 3] > 40) ++tail_px;
+  }
+  CHECK(tail_px > 4);
+}
+
+static void test_overlay_texture_unique_paths() {
+  const long pid = 4242;
+  sf::OverlayTextureFiles files;
+  std::vector<std::string> paths;
+  std::set<std::string> seen;
+  std::set<std::string> live;
+  for (int i = 0; i < 12; ++i) {
+    const std::string path =
+        sf::overlay_texture_png_path("steam.frame.mcp.cursor_bubbles", pid, files.next_seq());
+    CHECK(seen.insert(path).second);  // never reused, unlike the old 2-slot flip
+    CHECK(path.find("4242_") != std::string::npos);
+    CHECK(path.size() > 4 && path.substr(path.size() - 4) == ".png");
+    paths.push_back(path);
+    live.insert(path);
+    for (const std::string& stale : files.commit(path)) live.erase(stale);
+    // At most the current upload plus one previous upload stay on disk.
+    CHECK(live.size() <= 2u);
+    CHECK(live.count(path) == 1u);
+    if (i >= 1) CHECK(live.count(paths[static_cast<size_t>(i - 1)]) == 1u);
+    if (i >= 2) CHECK(live.count(paths[static_cast<size_t>(i - 2)]) == 0u);
+  }
+  CHECK(files.current() == paths.back());
+  CHECK(files.previous() == paths[paths.size() - 2]);
+  auto remaining = files.release_all();
+  CHECK(remaining.size() == 2u);
+  CHECK(files.current().empty());
+  // Sequence keeps increasing after release, so paths are never reused.
+  const std::string after =
+      sf::overlay_texture_png_path("steam.frame.mcp.cursor_bubbles", pid, files.next_seq());
+  CHECK(seen.insert(after).second);
+  // Different overlays get different paths for the same sequence.
+  CHECK(sf::overlay_texture_png_path("a.b", pid, 3) != sf::overlay_texture_png_path("a/b", pid, 4));
+  CHECK(sf::overlay_texture_png_path("k", pid, 1) != sf::overlay_texture_png_path("k", pid, 2));
 }
 
 static void test_cursor_bubbles() {
@@ -3937,6 +4071,8 @@ int main() {
   test_overlay_ascii_marquee_and_bubbles();
   test_mock_scene();
   test_cursor_bubbles();
+  test_primary_bubble_scale_and_stack();
+  test_overlay_texture_unique_paths();
   test_idle_ticks_skip_shm_allocating_calls();
   test_overlay_dirty_flags();
   test_cursor_bubble_defers_raster_to_tick();

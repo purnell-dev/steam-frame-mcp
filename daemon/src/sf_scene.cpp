@@ -818,8 +818,33 @@ void Scene::apply_bubble_pose(float dt, const PoseSample& hmd) {
   const float width = bubble_overlay_width_m(dist);
   const float height_m =
       width * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
-  const Vec3 target =
-      cursor + right * kBubbleOffsetXM + up * kBubbleOffsetYM + up * (height_m * 0.5f);
+  const float m_per_px = width / static_cast<float>(kBubbleCanvasW);
+  // Horizontal: put the primary bubble's tail tip just right of the cursor overlay.
+  const float tail_tip_px =
+      static_cast<float>(std::max(2, kBubbleLeftPadPx - kBubblePrimaryTailPx));
+  const float left_edge_from_cursor = kBubbleTailAnchorXM - tail_tip_px * m_per_px;
+  // Vertical: center the primary (newest, bottom-most) bubble on the cursor so its
+  // tail sits right beside the cursor body; older bubbles stack upward from it.
+  float primary_center_px = static_cast<float>(kBubbleCanvasH) * 0.5f;
+  {
+    std::vector<BubbleDrawItem> items;
+    const int n = static_cast<int>(bubbles_.size());
+    for (int i = 0; i < n; ++i) {
+      BubbleDrawItem d;
+      d.text = bubbles_[static_cast<size_t>(i)].text;
+      d.kind = bubbles_[static_cast<size_t>(i)].kind;
+      d.newest = (i == n - 1);
+      items.push_back(std::move(d));
+    }
+    const std::vector<BubbleLayout> laid = layout_cursor_bubbles(items);
+    if (!laid.empty()) {
+      primary_center_px = static_cast<float>(laid.front().y) + laid.front().h * 0.5f;
+    }
+  }
+  const float primary_above_center_m =
+      (static_cast<float>(kBubbleCanvasH) * 0.5f - primary_center_px) * m_per_px;
+  const Vec3 target = cursor + right * (left_edge_from_cursor + width * 0.5f) +
+                      up * (kBubblePrimaryCenterYM - primary_above_center_m);
   if (!bubble_pose_valid_ || cursor_is_ray_held()) {
     bubble_pos_ = target;
     bubble_pose_valid_ = true;

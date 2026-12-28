@@ -4,6 +4,7 @@
 #include "scenegraph.hpp"
 
 #include "sf_png.hpp"
+#include "sf_overlay_tex.hpp"
 
 #include <openvr.h>
 
@@ -29,24 +30,10 @@ namespace {
 // from the 16 ms tick loop; cache keys and reuse them for laser hit tests.
 constexpr float kVrcmdOverlayCacheS = 10.f;
 
-// Per-overlay PNG path for SetOverlayFromFile uploads. Two slots per key so
-// consecutive uploads never reuse the path SteamVR has cached.
-std::string overlay_texture_png_path(const std::string& key, unsigned slot) {
-  std::filesystem::path dir;
-  if (const char* runtime = std::getenv("XDG_RUNTIME_DIR")) {
-    dir = std::filesystem::path(runtime) / "steam-frame-mcp" / "overlay-tex";
-  } else {
-    dir = "/tmp/steam-frame-mcp/overlay-tex";
-  }
-  std::string safe;
-  for (char c : key) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                    c == '-' || c == '_';
-    safe.push_back(ok ? c : '_');
-  }
-  const std::string name = std::to_string(static_cast<long>(getpid())) + "_" + safe + "_" +
-                           std::to_string(slot) + ".png";
-  return (dir / name).string();
+void unlink_quiet(const std::string& path) {
+  if (path.empty()) return;
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
 }
 
 Mat34 from_hmd(const vr::HmdMatrix34_t& in) {
@@ -210,6 +197,10 @@ class OpenVrBackend : public VrBackend {
       vr::VROverlay()->DestroyOverlay(kv.second);
     }
     handles_.clear();
+    for (auto& kv : texture_files_) {
+      for (const std::string& path : kv.second.release_all()) unlink_quiet(path);
+    }
+    texture_files_.clear();
     vr::VR_Shutdown();
     ready_ = false;
   }
@@ -503,29 +494,35 @@ class OpenVrBackend : public VrBackend {
     // 201 blocks are already outstanding"), returning VROverlayError_RequestFailed.
     // The marquee re-uploads the cursor texture many times per second, so the
     // cursor and bubbles went permanently invisible. SetOverlayFromFile does not
-    // allocate those blocks. SteamVR caches file textures by path, so alternate
-    // between two per-overlay paths (unique per daemon pid) on every upload.
+    // allocate those blocks. SteamVR caches file textures by path, so every upload
+    // gets a fresh, monotonically increasing path (<pid>_<key>_<seq>.png). The
+    // previous scheme alternated two paths, and once both were cached a 3rd+
+    // upload could show a stale texture.
     if (tex.width <= 0 || tex.height <= 0 ||
         tex.rgba.size() < static_cast<size_t>(tex.width) * static_cast<size_t>(tex.height) * 4) {
       if (error) *error = "invalid overlay texture";
       return false;
     }
-    unsigned& flip = texture_flip_[key];
-    const std::string path = overlay_texture_png_path(key, flip & 1u);
+    OverlayTextureFiles& files = texture_files_[key];
+    const std::string path =
+        overlay_texture_png_path(key, static_cast<long>(getpid()), files.next_seq());
     const std::string tmp = path + ".tmp.png";
     if (!write_png_rgba(tmp, tex.width, tex.height, tex.rgba.data(), error)) return false;
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     if (ec) {
+      unlink_quiet(tmp);
       if (error) *error = "failed to stage overlay texture png";
       return false;
     }
     auto err = vr::VROverlay()->SetOverlayFromFile(it->second, path.c_str());
     if (err != vr::VROverlayError_None) {
+      unlink_quiet(path);
       if (error) *error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
       return false;
     }
-    flip ^= 1u;
+    // Keep this upload and the one before it; unlink anything older.
+    for (const std::string& stale : files.commit(path)) unlink_quiet(stale);
     return true;
   }
 
@@ -618,6 +615,7 @@ class OpenVrBackend : public VrBackend {
     if (it == handles_.end()) return true;
     vr::VROverlay()->DestroyOverlay(it->second);
     handles_.erase(it);
+    release_texture_files(key);
     return true;
   }
 
@@ -900,7 +898,15 @@ class OpenVrBackend : public VrBackend {
   bool ready_ = false;
   std::mutex mu_;
   std::map<std::string, vr::VROverlayHandle_t> handles_;
-  std::map<std::string, unsigned> texture_flip_;
+  std::map<std::string, OverlayTextureFiles> texture_files_;
+
+  // Caller must hold mu_.
+  void release_texture_files(const std::string& key) {
+    auto fit = texture_files_.find(key);
+    if (fit == texture_files_.end()) return;
+    // Keep the entry so the per-overlay sequence never restarts and reuses a path.
+    for (const std::string& path : fit->second.release_all()) unlink_quiet(path);
+  }
   std::vector<std::string> cached_vrcmd_keys_;
   bool vrcmd_keys_ok_ = false;
   std::chrono::steady_clock::time_point vrcmd_keys_refreshed_{};
