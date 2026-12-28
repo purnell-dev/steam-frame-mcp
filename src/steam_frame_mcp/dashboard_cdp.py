@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
-from math import sqrt
+from math import isfinite, sqrt
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -57,6 +57,14 @@ MIN_DOCKED_HORIZONTAL_SHIFT_M = 1.15
 DEFAULT_ASPECT_H_OVER_W = 9.0 / 16.0
 PLACEMENT_RETRY_S = 2.0
 PLACEMENT_POLL_S = 0.04
+# SteamVR Frame <frame-node> sizes Gamescope windows via override-pre-resize-main-panel-height
+# (driven by frame.size.mainPanelHeightOverride, default forcedUniformDashboardHeight = 1.5 m).
+# UndockedOverlay's xfTransform.scale is ignored by the panel's <vsg-transform ignore_parent_scale>.
+DEFAULT_WINDOW_BASE_HEIGHT_M = 1.5
+MIN_WINDOW_SCALE = 0.15
+MAX_WINDOW_SCALE = 3.0
+MIN_WINDOW_WIDTH_M = 0.25
+MAX_WINDOW_WIDTH_M = 6.0
 
 _IDENTITY_ROTATION = {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
 _IDENTITY_SCALE = {"x": 1.0, "y": 1.0, "z": 1.0}
@@ -348,6 +356,123 @@ _CURVATURE_JS = """(function(p) {
 })"""
 
 
+# Native SteamVR window sizing via frame.size.mainPanelHeightOverride, which feeds
+# <frame-node override-pre-resize-main-panel-height> in SteamVR's scenegraph.
+# xfTransform.scale on UndockedOverlay is ignored because Frame mounts the panel
+# under <vsg-transform ignore_parent_scale: true>. Defining an own getter on
+# frame.size persists across Frame re-renders and move_floating_window, and
+# deleting it on reset / scale=1.0 restores the vanilla MobX @computed getter.
+_RESIZE_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var targetKey = p.targetKey;
+  var frame = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function frameMatches(f) {
+    if (!f || !f.size) return false;
+    var associated = f.associatedSummonOverlayKeys || [];
+    if (associated.indexOf(targetKey) !== -1) return true;
+    if (f.overlayKey === targetKey || f.sOverlayKey === targetKey) return true;
+    return false;
+  }
+  function considerFrame(f) {
+    if (!frame && frameMatches(f)) frame = f;
+  }
+  function walk(node) {
+    if (!node || seenHas(node) || frame) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn && sn.props && sn.props.frame) considerFrame(sn.props.frame);
+    if (node.memoizedProps && node.memoizedProps.frame) considerFrame(node.memoizedProps.frame);
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!frame) return {ok: false, error: 'window frame not found'};
+  var sizeObj = frame.size;
+  if (typeof sizeObj._sfBaseHeight !== 'number' || !(sizeObj._sfBaseHeight > 0)) {
+    var curBase = sizeObj.mainPanelHeightOverride;
+    sizeObj._sfBaseHeight = (typeof curBase === 'number' && curBase > 0) ? curBase : 1.5;
+  }
+  var baseHeight = sizeObj._sfBaseHeight;
+  var beforeHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
+    ? sizeObj.mainPanelHeightOverride
+    : baseHeight;
+  var beforeScale = beforeHeight / baseHeight;
+  var targetHeight = baseHeight;
+  if (p.reset) {
+    try { delete sizeObj.mainPanelHeightOverride; } catch (e) {}
+    try { delete sizeObj._sfScaleOverride; } catch (e) {}
+    targetHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
+      ? sizeObj.mainPanelHeightOverride
+      : baseHeight;
+  } else {
+    if (typeof p.widthM === 'number' && p.widthM > 0) {
+      var aspect = 16 / 9;
+      var content = frame.activePage && frame.activePage.size && frame.activePage.size.latestContentSize;
+      if (content && content.unWidth > 0 && content.unHeight > 0) {
+        aspect = content.unWidth / content.unHeight;
+      }
+      var dashScale = 1.0;
+      if (typeof DashboardStore !== 'undefined' && DashboardStore && typeof DashboardStore.dashboardScale === 'number' && DashboardStore.dashboardScale > 0) {
+        dashScale = DashboardStore.dashboardScale;
+      }
+      targetHeight = p.widthM / (aspect * dashScale);
+      var minH = baseHeight * 0.15;
+      var maxH = baseHeight * 3.0;
+      if (targetHeight < minH) targetHeight = minH;
+      if (targetHeight > maxH) targetHeight = maxH;
+    } else if (typeof p.scale === 'number' && p.scale > 0) {
+      targetHeight = baseHeight * p.scale;
+    }
+    if (Math.abs(targetHeight - baseHeight) < 1e-6) {
+      try { delete sizeObj.mainPanelHeightOverride; } catch (e) {}
+      try { delete sizeObj._sfScaleOverride; } catch (e) {}
+    } else {
+      Object.defineProperty(sizeObj, 'mainPanelHeightOverride', {
+        configurable: true,
+        enumerable: true,
+        get: function() { return targetHeight; }
+      });
+      sizeObj._sfScaleOverride = targetHeight / baseHeight;
+    }
+  }
+  if (frame.props && typeof frame.props === 'object') {
+    frame.props = Object.assign({}, frame.props);
+  }
+  var afterHeight = (typeof sizeObj.mainPanelHeightOverride === 'number' && sizeObj.mainPanelHeightOverride > 0)
+    ? sizeObj.mainPanelHeightOverride
+    : targetHeight;
+  return {
+    ok: true,
+    overlay_key: targetKey,
+    frame_id: frame.frameID || null,
+    base_height_m: baseHeight,
+    before_height_m: beforeHeight,
+    after_height_m: afterHeight,
+    before_scale: beforeScale,
+    scale: afterHeight / baseHeight,
+    reset: Boolean(p.reset)
+  };
+})"""
+
+
 _SWITCH_JS = """(function(p) {
   var rootEl = document.getElementById('root');
   if (!rootEl) return {ok: false, error: 'no dashboard root'};
@@ -558,6 +683,34 @@ def _scale(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float] 
     if isinstance(value, Sequence) and len(value) >= 3:
         return {"x": float(value[0]), "y": float(value[1]), "z": float(value[2])}
     raise TypeError("scale must be a mapping or a 3-sequence")
+
+
+def normalize_window_scale(scale: float | None) -> float | None:
+    if scale is None:
+        return None
+    try:
+        value = float(scale)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scale must be a number") from exc
+    if not isfinite(value) or value < MIN_WINDOW_SCALE or value > MAX_WINDOW_SCALE:
+        raise ValueError(
+            f"scale must be between {MIN_WINDOW_SCALE} and {MAX_WINDOW_SCALE} (got {scale})"
+        )
+    return value
+
+
+def normalize_window_width_m(width_m: float | None) -> float | None:
+    if width_m is None:
+        return None
+    try:
+        value = float(width_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("width_m must be a number") from exc
+    if not isfinite(value) or value < MIN_WINDOW_WIDTH_M or value > MAX_WINDOW_WIDTH_M:
+        raise ValueError(
+            f"width_m must be between {MIN_WINDOW_WIDTH_M} and {MAX_WINDOW_WIDTH_M} (got {width_m})"
+        )
+    return value
 
 
 def normalize_position(position: str | None) -> str | None:
@@ -1242,6 +1395,22 @@ def _build_move_expression(
     return _MOVE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
 
 
+def _build_resize_expression(
+    overlay_key: str,
+    *,
+    scale: float | None = None,
+    width_m: float | None = None,
+    reset: bool = False,
+) -> str:
+    payload = {
+        "targetKey": overlay_key,
+        "scale": None if scale is None else float(scale),
+        "widthM": None if width_m is None else float(width_m),
+        "reset": bool(reset),
+    }
+    return _RESIZE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
+
+
 def _build_curvature_expression(
     overlay_key: str,
     *,
@@ -1292,6 +1461,20 @@ def parent_js_scale_guard(expression: str) -> dict[str, int]:
         "set_being_dragged": expression.find("SetBeingDragged(false)"),
         "set_just_floated": expression.find("SetJustFloatedFromDashboard(false)"),
         "set_state": expression.find("targetComp.setState({ sParentDevice"),
+    }
+
+
+def resize_js_guards(expression: str) -> dict[str, int]:
+    """Indexes of the frame.size.mainPanelHeightOverride resize guards in JS. For tests."""
+    return {
+        "memoized_props": expression.find("node.memoizedProps"),
+        "state_node_props": expression.find("sn.props && sn.props.frame"),
+        "define_property": expression.find("Object.defineProperty(sizeObj, 'mainPanelHeightOverride'"),
+        "delete_override": expression.find("delete sizeObj.mainPanelHeightOverride"),
+        "props_rerender": expression.find("frame.props = Object.assign({}, frame.props)"),
+        "associated_keys": expression.find("associatedSummonOverlayKeys"),
+        "overlay_key_fallback": expression.find("f.overlayKey === targetKey"),
+        "xf_transform_gate": expression.find("'xfTransform' in sn.state"),
     }
 
 
@@ -1394,6 +1577,72 @@ def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> di
         return {"ok": False, "error": "overlay_key is required"}
     expression = _SWITCH_JS + "(" + json.dumps({"overlayKey": overlay_key}, separators=(",", ":")) + ")"
     return _eval_on_systemui(expression, port=port)
+
+
+def resize_floating_window(
+    overlay_key: str,
+    *,
+    scale: float | None = None,
+    width_m: float | None = None,
+    reset: bool = False,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Resize a SteamVR Gamescope window via frame.size.mainPanelHeightOverride.
+
+    scale is a multiplier relative to the window's vanilla default size (1.0 = default,
+    0.5 = half size, 0.25 = quarter size; range 0.15..3.0). Alternatively pass width_m
+    (target world width in meters, 0.25..6.0) or reset=True to restore vanilla size.
+    """
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    if not reset:
+        if scale is not None and width_m is not None:
+            return {"ok": False, "error": "pass either scale or width_m, not both"}
+        if scale is None and width_m is None:
+            return {"ok": False, "error": "scale, width_m, or reset=True is required"}
+    try:
+        norm_scale = None if reset else normalize_window_scale(scale)
+        norm_width = None if reset else normalize_window_width_m(width_m)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    expression = _build_resize_expression(
+        overlay_key, scale=norm_scale, width_m=norm_width, reset=reset
+    )
+    result = _eval_on_systemui(expression, port=port)
+    if result.get("ok"):
+        result.setdefault("overlay_key", overlay_key)
+    return result
+
+
+def resize_window_with_retry(
+    overlay_key: str,
+    *,
+    scale: float | None = None,
+    width_m: float | None = None,
+    reset: bool = False,
+    port: int | None = None,
+    retry_s: float = PLACEMENT_RETRY_S,
+    poll_s: float = PLACEMENT_POLL_S,
+) -> dict[str, Any]:
+    """Retry resize_floating_window until the React Frame component mounts."""
+    last: dict[str, Any] = {"ok": False, "error": "resize not attempted"}
+    deadline = time.monotonic() + max(0.0, retry_s)
+    while True:
+        last = resize_floating_window(
+            overlay_key,
+            scale=scale,
+            width_m=width_m,
+            reset=reset,
+            port=port,
+        )
+        if last.get("ok") or last.get("hint"):
+            return last
+        error = str(last.get("error") or "")
+        if "window frame not found" not in error and "no react fiber" not in error:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(poll_s)
 
 
 def toggle_window_curvature(

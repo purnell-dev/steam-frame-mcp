@@ -91,6 +91,13 @@ class MockCDPServer:
         self.curve_default = True
         self.curve_override: bool | None = None
         self.curvature_actions: list[str] = []
+        self.missing_resize_frame = False
+        self.resize_missing_until = 0
+        self.window_base_height_m = 1.5
+        self.window_height_m = 1.5
+        self.window_aspect = 16.0 / 9.0
+        self.dashboard_scale = 1.0
+        self.resize_calls: list[dict[str, Any]] = []
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -237,6 +244,8 @@ class MockCDPServer:
             return self._eval_dashboard(expression, payload)
         if "ToggleCurvature" in expression:
             return self._eval_curvature(payload)
+        if "mainPanelHeightOverride" in expression and "_sfBaseHeight" in expression:
+            return self._eval_resize(payload)
         if "switchToOverlayInternal(p.overlayKey" in expression:
             return {"ok": True, "overlay_key": payload.get("overlayKey")}
         if "dock_location" in expression and "setState" not in expression:
@@ -353,6 +362,36 @@ class MockCDPServer:
         if self.curve_override is not None:
             return bool(self.curve_override)
         return bool(self.curve_default)
+
+    def _eval_resize(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.missing_resize_frame:
+            return {"ok": False, "error": "window frame not found"}
+        if self.resize_missing_until > 0:
+            self.resize_missing_until -= 1
+            return {"ok": False, "error": "window frame not found"}
+        base_h = float(self.window_base_height_m)
+        before_h = float(self.window_height_m)
+        before_scale = before_h / base_h
+        if payload.get("reset"):
+            target_h = base_h
+        elif payload.get("widthM") is not None:
+            target_h = float(payload["widthM"]) / (self.window_aspect * self.dashboard_scale)
+            target_h = max(base_h * 0.15, min(base_h * 3.0, target_h))
+        else:
+            target_h = base_h * float(payload.get("scale") or 1.0)
+        self.window_height_m = target_h
+        self.resize_calls.append(dict(payload))
+        return {
+            "ok": True,
+            "overlay_key": payload.get("targetKey"),
+            "frame_id": 9001,
+            "base_height_m": base_h,
+            "before_height_m": before_h,
+            "after_height_m": target_h,
+            "before_scale": before_scale,
+            "scale": target_h / base_h,
+            "reset": bool(payload.get("reset")),
+        }
 
     def _eval_curvature(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.missing_curvature_frame:

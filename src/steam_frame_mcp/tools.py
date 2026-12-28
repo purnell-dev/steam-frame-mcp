@@ -26,12 +26,14 @@ from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
     PLACEMENT_RETRY_S,
     inspect_floating_window,
+    normalize_window_scale,
     place_floated_window,
     resolve_placement_pose,
     switch_dashboard_overlay,
     verify_live_placement,
 )
 from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
+from steam_frame_mcp.dashboard_cdp import resize_floating_window as resize_floating_window_cdp
 from steam_frame_mcp.dashboard_cdp import toggle_window_curvature as toggle_window_curvature_cdp
 from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
@@ -471,6 +473,7 @@ def launch_floating_app(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    scale: float | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
     if isinstance(command, str):
@@ -479,6 +482,7 @@ def launch_floating_app(
         argv = list(command)
     try:
         follow_mode = normalize_follow(follow)
+        norm_scale = normalize_window_scale(scale)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     following = follow_mode != FOLLOW_WORLD
@@ -503,6 +507,7 @@ def launch_floating_app(
         gap_m=gap_m,
         relative_to=relative_to,
         restore_previous_window=restore_previous_window,
+        scale=norm_scale,
     )
     parked = None
     if use_cursor and result.overlay_key:
@@ -527,6 +532,12 @@ def launch_floating_app(
         out["placement"] = result.placement
     if result.placement_warning:
         out["placement_warning"] = result.placement_warning
+    if result.resize is not None:
+        out["resize"] = result.resize
+        if result.resize.get("ok") and "scale" in result.resize:
+            out["scale"] = result.resize["scale"]
+    if result.resize_warning:
+        out["resize_warning"] = result.resize_warning
     out["follow"] = follow_mode
     if following and result.overlay_key:
         offset = resolve_head_offset(
@@ -565,13 +576,18 @@ def move_floating_window(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    scale: float | None = None,
     move_cursor: bool | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
-    """Move an already-floating Gamescope window via vrwebhelper CDP."""
+    """Move (and optionally resize) an already-floating Gamescope window via vrwebhelper CDP."""
     status_text, bubble = _emit_status_bubble(status, "Moving window")
     if not overlay_key:
         return _attach_status({"ok": False, "error": "overlay_key is required"}, status_text, bubble)
+    try:
+        norm_scale = normalize_window_scale(scale)
+    except ValueError as exc:
+        return _attach_status({"ok": False, "error": str(exc)}, status_text, bubble)
     if is_window_frozen(overlay_key):
         return _attach_status(
             {
@@ -602,6 +618,15 @@ def move_floating_window(
                 offset_x=offset_x, offset_y=offset_y, offset_z=offset_z, x=x, y=y, z=z
             )
             attached = apply_window_follow(overlay_key, follow_mode, offset=offset)
+            if norm_scale is not None and attached.get("ok"):
+                resized = resize_floating_window_cdp(overlay_key, scale=norm_scale)
+                attached["resize"] = resized
+                if resized.get("ok") and "scale" in resized:
+                    attached["scale"] = resized["scale"]
+                elif not resized.get("ok"):
+                    attached["resize_warning"] = str(
+                        resized.get("hint") or resized.get("error") or "window resize failed"
+                    )
             use_cursor = resolve_auto_cursor(move_cursor)
             attached["move_cursor"] = use_cursor
             if use_cursor:
@@ -622,6 +647,8 @@ def move_floating_window(
     state: dict[str, Any] = {}
     if follow_mode == FOLLOW_WORLD and not has_placement:
         moved = apply_window_follow(overlay_key, FOLLOW_WORLD)
+    elif norm_scale is not None and not has_placement and follow_mode is None:
+        moved = resize_floating_window_cdp(overlay_key, scale=norm_scale)
     else:
         state = _daemon_call("get_spatial_state")
         if "error" in state and not state.get("overlays"):
@@ -670,6 +697,15 @@ def move_floating_window(
         if restore_overlay_key and not moved.get("ok"):
             if switch_dashboard_overlay(restore_overlay_key).get("ok"):
                 moved["restored_overlay_key"] = restore_overlay_key
+    if norm_scale is not None and moved.get("ok") and "scale" not in moved:
+        resized = resize_floating_window_cdp(overlay_key, scale=norm_scale)
+        moved["resize"] = resized
+        if resized.get("ok") and "scale" in resized:
+            moved["scale"] = resized["scale"]
+        elif not resized.get("ok"):
+            moved["resize_warning"] = str(
+                resized.get("hint") or resized.get("error") or "window resize failed"
+            )
     if moved.get("ok"):
         state = _spatial_state()
         reference_key = pose.get("relative_to") or relative_to or restore_overlay_key
@@ -694,6 +730,76 @@ def move_floating_window(
         if avatar:
             moved["cursor"] = avatar
     return _attach_status(_hint_if_still_docked(moved), status_text, bubble)
+
+
+def resize_floating_window(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    scale: float | None = None,
+    width_m: float | None = None,
+    reset: bool = False,
+    move_cursor: bool | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Resize a Gamescope window via SteamVR's native frame.size.mainPanelHeightOverride.
+
+    Pass scale (0.15..3.0, relative to vanilla default 1.0 = ~1.5 m tall / ~2.67 m wide
+    at 16:9), width_m (target world width in meters, 0.25..6.0), or reset=True to
+    restore vanilla size. Resolve by overlay_key or window_id.
+    """
+    default_status = "Resetting window size" if reset else "Resizing window"
+    status_text, bubble = _emit_status_bubble(status, default_status)
+
+    key = ident_text(overlay_key) or None
+    match = None
+    if key:
+        match = _window_match(key)
+    elif window_id is not None:
+        match = _window_match(str(window_id))
+    else:
+        return _attach_status(
+            {"ok": False, "error": "overlay_key or window_id is required"},
+            status_text,
+            bubble,
+        )
+
+    resolved_key = str((match or {}).get("overlay_key") or key or "")
+    resolved_wid = (match or {}).get("window_id")
+    if not isinstance(resolved_wid, int):
+        resolved_wid = window_id if isinstance(window_id, int) else None
+    if not resolved_key:
+        missing: dict[str, Any] = {"ok": False, "error": "window not found"}
+        if resolved_wid is not None:
+            missing["window_id"] = resolved_wid
+        return _attach_status(missing, status_text, bubble)
+
+    if is_window_frozen(resolved_key, resolved_wid):
+        return _attach_status(
+            {
+                "ok": False,
+                "error": "window is frozen",
+                "overlay_key": resolved_key,
+                "frozen": True,
+            },
+            status_text,
+            bubble,
+        )
+
+    resized = resize_floating_window_cdp(
+        resolved_key, scale=scale, width_m=width_m, reset=reset
+    )
+    resized.setdefault("overlay_key", resolved_key)
+    if resolved_wid is not None:
+        resized.setdefault("window_id", resolved_wid)
+    use_cursor = resolve_auto_cursor(move_cursor)
+    resized["move_cursor"] = use_cursor
+    if use_cursor and resized.get("ok"):
+        avatar = _avatar_glide(
+            status_text or default_status, move_cursor=True, overlay_key=resolved_key
+        )
+        if avatar:
+            resized["cursor"] = avatar
+    return _attach_status(resized, status_text, bubble)
 
 
 def dock_window(
