@@ -20,11 +20,10 @@ A **tiny, lightweight, bloat-free** [Model Context Protocol (MCP)](https://model
 
 ---
 
-## Install / Uninstall
+## Install
 
 ```sh
 git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-mcp && ./scripts/install-on-frame.sh
-./scripts/uninstall.sh
 ```
 
 ## Architecture
