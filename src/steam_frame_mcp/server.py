@@ -17,7 +17,14 @@ mcp = FastMCP(
         "during spatial work with cursor_bubble or the status parameter on spatial tools — "
         "never leave the wearer in the dark. Keep the 3D cursor on targets you inspect or "
         "manipulate. Reserve show_toast for brief system-style alerts; use cursor_bubble for "
-        "live agent status and thought updates."
+        "live agent status and thought updates. "
+        "Name the cursor: before or on your first spatial interaction (first cursor_glide, "
+        "cursor_bubble, draw_callout, etc.), pick a short, recognizable name for yourself "
+        "(for example \"Grok\", \"Claude\", \"Codex\", \"Cursor\", or whatever persona or agent "
+        "name you identify as; 1-2 short words, about 16 characters max) and set it with "
+        "cursor_set_label. Do not leave the generic \"MCP\" placeholder in the name pill when "
+        "you know your own name. Never put status text in the name pill; status updates "
+        "belong in cursor_bubble speech bubbles."
     ),
 )
 mcp.add_middleware(InflightBubbleMiddleware())
@@ -594,7 +601,13 @@ def cursor_glide(
     thought: str | None = None,
     thought_ttl_s: float | None = None,
 ) -> dict[str, Any]:
-    """Glide the free-floating 3D AI cursor to XYZ or an auto-staged nearby point."""
+    """Glide the free-floating 3D AI cursor to XYZ or an auto-staged nearby point.
+
+    Before or on your first glide, set your own short agent name (1-2 words, about 16
+    characters max) in the name pill with cursor_set_label. Do not leave the generic
+    "MCP" placeholder when you know your own name, and never put status text in the pill;
+    pass status updates via status/thought or cursor_bubble instead.
+    """
     return tools.cursor_glide(
         x=x,
         y=y,
@@ -618,7 +631,12 @@ def cursor_hide() -> dict[str, Any]:
 def cursor_set_label(label: str = "") -> dict[str, Any]:
     """Set the agent name shown in the pill beneath the 3D cursor.
 
-    The pill shows only this name (default "MCP"); status text belongs in cursor speech bubbles.
+    Call this before or on your first spatial interaction (first cursor_glide, cursor_bubble,
+    draw_callout, etc.) with a short, recognizable name you choose for yourself, for example
+    "Grok", "Claude", "Codex", "Cursor", or whatever persona or agent name you identify as.
+    Use 1-2 short words, about 16 characters max. Do not leave the generic "MCP" placeholder
+    when you know your own name. The pill shows only this name (default "MCP"); never put
+    status text in it, because status updates belong in cursor_bubble speech bubbles.
     Pass an empty label to restore the default.
     """
     return tools.cursor_set_label(label)
@@ -631,7 +649,11 @@ def cursor_bubble(
     ttl_s: float | None = None,
     clear: bool = False,
 ) -> dict[str, Any]:
-    """Show a messenger-style reply, thought, or typing bubble beside the 3D AI cursor."""
+    """Show a messenger-style reply, thought, or typing bubble beside the 3D AI cursor.
+
+    Speech bubbles carry status and thought updates, not the name pill. If the name pill
+    still shows the generic "MCP", set your own short agent name with cursor_set_label.
+    """
     return tools.cursor_bubble(text=text, kind=kind, ttl_s=ttl_s, clear=clear)
 
 
