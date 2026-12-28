@@ -36,6 +36,7 @@ _LABELS: dict[str, str] = {
     "list_windows": "Listing windows",
     "launch_floating_app": "Launching app",
     "move_floating_window": "Moving window",
+    "resize_floating_window": "Resizing window",
     "dock_window": "Docking window",
     "toggle_curvature": "Adjusting curvature",
     "control_dashboard": "Controlling dashboard",
@@ -133,7 +134,7 @@ def inflight_label(name: str, arguments: dict[str, Any] | None) -> str:
         source = args.get("source") or args.get("model") or args.get("path")
         target = _short(Path(str(source)).stem) if source else None
         label = _with_target("Spawning", target) if target else "Spawning model"
-    elif name in {"move_floating_window", "close_window", "freeze", "unfreeze", "toggle_curvature"}:
+    elif name in {"move_floating_window", "resize_floating_window", "close_window", "freeze", "unfreeze", "toggle_curvature"}:
         base = _LABELS[name]
         target = _short(args.get("overlay_key") or args.get("target"))
         if target and ("." in target or "/" in target):

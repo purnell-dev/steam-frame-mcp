@@ -15,9 +15,11 @@ from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
     inspect_floating_window,
     normalize_position,
+    normalize_window_scale,
     overlay_rotation,
     pick_visible_gamescope_overlay,
     place_floated_window,
+    resize_window_with_retry,
     resolve_placement_pose,
     switch_dashboard_overlay,
     verify_live_placement,
@@ -74,6 +76,8 @@ class LaunchResult:
     previous_overlay_key: str | None = None
     placement: dict[str, Any] | None = None
     placement_warning: str | None = None
+    resize: dict[str, Any] | None = None
+    resize_warning: str | None = None
 
 
 def _vrcmd_overlays() -> list[OverlayInfo]:
@@ -430,11 +434,13 @@ def launch_floating_app(
     gap_m: float = DEFAULT_GAP_M,
     relative_to: str | None = None,
     restore_previous_window: bool = True,
+    scale: float | None = None,
 ) -> LaunchResult:
     if not command:
         raise ValueError("command is required")
     loc = normalize_dock_location(dock_location)
     pos = normalize_position(position)
+    norm_scale = normalize_window_scale(scale)
     argv = resolve_launch_command(command)
     env = os.environ.copy()
     env["DISPLAY"] = ":0"
@@ -543,6 +549,13 @@ def launch_floating_app(
             )
     elif loc == DOCK_DASHBOARD:
         result.notes.append("left in dashboard")
+    if norm_scale is not None and result.overlay_key:
+        resized = resize_window_with_retry(result.overlay_key, scale=norm_scale)
+        result.resize = resized
+        if not resized.get("ok"):
+            warning = str(resized.get("hint") or resized.get("error") or "window resize failed")
+            result.resize_warning = warning
+            result.notes.append(warning)
     return result
 
 

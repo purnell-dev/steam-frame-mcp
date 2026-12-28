@@ -122,13 +122,16 @@ def launch_floating_app(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    scale: float | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
     """Launch a GUI command on DISPLAY=:0 and float its Gamescope overlay into world space.
 
     Optional position (right/left/above/below) or explicit x/y/z places the window via
-    SteamVR dashboard CDP. When floating to world, the previously visible docked window
-    is restored on the dashboard tab unless restore_previous_window is false.
+    SteamVR dashboard CDP. Optional scale (0.15..3.0, default 1.0 = ~1.5 m tall / ~2.67 m
+    wide at 16:9) resizes the window natively via SteamVR's frame height override. When
+    floating to world, the previously visible docked window is restored on the dashboard
+    tab unless restore_previous_window is false.
 
     follow=hmd welds the window to the headset via native sParentDevice="/user/head"
     (head-space offset, default 1.2 m ahead). follow=hmd_lazy is an alias for hmd.
@@ -150,6 +153,7 @@ def launch_floating_app(
         offset_x=offset_x,
         offset_y=offset_y,
         offset_z=offset_z,
+        scale=scale,
         status=status,
     )
 
@@ -171,13 +175,15 @@ def move_floating_window(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    scale: float | None = None,
     move_cursor: bool | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
-    """Move an already-floating Gamescope window in standing space via dashboard CDP.
+    """Move (and optionally resize) an already-floating Gamescope window via dashboard CDP.
 
     Explicit x/y/z overrides position. dx/dy/dz is a standing-space delta from the
-    current xfTransform. Returns the before/after transform.
+    current xfTransform. Optional scale (0.15..3.0, 1.0 = vanilla default) resizes the
+    window natively via SteamVR's frame height override. Returns the before/after transform.
 
     follow=hmd (hmd_lazy is an alias) parents the window to /user/head in one CDP
     setState; follow=world clears sParentDevice. Head-space offset uses offset_x/y/z,
@@ -199,6 +205,36 @@ def move_floating_window(
         offset_x=offset_x,
         offset_y=offset_y,
         offset_z=offset_z,
+        scale=scale,
+        move_cursor=move_cursor,
+        status=status,
+    )
+
+
+@mcp.tool
+def resize_floating_window(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    scale: float | None = None,
+    width_m: float | None = None,
+    reset: bool = False,
+    move_cursor: bool | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Resize a floating (or docked) Gamescope window natively via SteamVR dashboard CDP.
+
+    Uses SteamVR's native frame.size.mainPanelHeightOverride (<frame-node> height override),
+    preserving aspect ratio and keeping bottom controls and the corner resize handle anchored.
+    Pass scale (0.15..3.0; 1.0 is vanilla default ~1.5 m tall / ~2.67 m wide at 16:9, 0.35..0.5
+    for compact pinned windows), width_m (target world width in meters, 0.25..6.0), or
+    reset=True to restore vanilla size. Resolve by overlay_key or window_id.
+    """
+    return tools.resize_floating_window(
+        overlay_key=overlay_key,
+        window_id=window_id,
+        scale=scale,
+        width_m=width_m,
+        reset=reset,
         move_cursor=move_cursor,
         status=status,
     )

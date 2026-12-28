@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "list_windows",
     "launch_floating_app",
     "move_floating_window",
+    "resize_floating_window",
     "dock_window",
     "toggle_curvature",
     "control_dashboard",
