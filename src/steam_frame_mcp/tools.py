@@ -357,7 +357,7 @@ def _avatar_glide(
     overlay_key: str | None = None,
     thought: str | None = None,
 ) -> dict[str, Any] | None:
-    """Glide the OEM Grok cursor as the agent avatar. Honors auto_cursor preference.
+    """Glide the agent cursor avatar. Honors auto_cursor preference.
 
     Thought bubbles are opt-in here; spatial tools piggyback status via cursor_bubble.
     """
@@ -1633,6 +1633,11 @@ def cursor_glide(
 
 def cursor_hide() -> dict[str, Any]:
     return _daemon_call("cursor_hide")
+
+
+def cursor_set_label(label: str = "") -> dict[str, Any]:
+    """Set the agent name shown in the pill beneath the 3D cursor (name only, no status)."""
+    return _daemon_call("cursor_set_label", {"label": str(label or "")})
 
 
 def cursor_bubble(

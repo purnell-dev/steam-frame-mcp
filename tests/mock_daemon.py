@@ -294,7 +294,7 @@ class MockDaemon:
                     "status": status,
                 }
             )
-            label = "Grok - " + status if status else "Grok"
+            label = getattr(self, "cursor_label", "MCP")
             thought = str(params.get("thought") or "")
             if thought:
                 ttl = params.get("thought_ttl_s")
@@ -309,6 +309,9 @@ class MockDaemon:
                 "active_count": len(self.bubbles),
                 "bubbles": list(self.bubbles),
             }
+        elif method == "cursor_set_label":
+            self.cursor_label = str(params.get("label") or "").strip() or "MCP"
+            result = {"ok": True, "cursor_label": self.cursor_label, "label": self.cursor_label}
         elif method == "cursor_hide":
             self.cursor["visible"] = False
             self.cursor["alpha"] = 0.0

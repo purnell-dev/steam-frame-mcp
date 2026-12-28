@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 namespace sf {
 
@@ -256,12 +257,32 @@ std::string sanitize_overlay_text(const std::string& text) {
   return out;
 }
 
+namespace {
+std::mutex g_cursor_label_mu;
+std::string g_cursor_label_override;
+}  // namespace
+
+void set_cursor_label(const std::string& label) {
+  std::string cleaned = sanitize_overlay_text(label);
+  // The name pill is name-only: never carry a " - <status>" suffix.
+  const size_t sep = cleaned.find(kCursorLabelSep);
+  if (sep != std::string::npos) cleaned = cleaned.substr(0, sep);
+  while (!cleaned.empty() && cleaned.back() == ' ') cleaned.pop_back();
+  if (cleaned.size() > 32) cleaned.resize(32);
+  std::lock_guard<std::mutex> lock(g_cursor_label_mu);
+  g_cursor_label_override = cleaned;
+}
+
 std::string cursor_label() {
+  {
+    std::lock_guard<std::mutex> lock(g_cursor_label_mu);
+    if (!g_cursor_label_override.empty()) return g_cursor_label_override;
+  }
   if (const char* env = std::getenv("SF_CURSOR_LABEL")) {
     const std::string cleaned = sanitize_overlay_text(env);
     if (!cleaned.empty()) return cleaned;
   }
-  return "Grok";
+  return "MCP";
 }
 
 std::string sanitize_cursor_status(const std::string& status) {
@@ -277,20 +298,21 @@ std::string sanitize_cursor_status(const std::string& status) {
 }
 
 std::string format_cursor_label(const std::string& status) {
-  const std::string base = cursor_label();
-  if (base.empty()) return {};
-  const std::string clean = sanitize_cursor_status(status);
-  if (clean.empty()) return base;
-  return base + kCursorLabelSep + clean;
+  // The pill under the cursor shows only the agent name; status belongs in the
+  // speech bubbles. The status argument is kept for API compatibility.
+  (void)status;
+  return cursor_label();
 }
 
 CursorPillLayout cursor_pill_layout(int size, const std::string& status) {
   CursorPillLayout L;
   L.size = std::max(32, size);
   type_init();
-  L.status = sanitize_cursor_status(status);
+  // Name-only pill: status text is never appended (it goes to speech bubbles).
+  (void)status;
+  L.status.clear();
   const std::string base = cursor_label();
-  L.prefix = L.status.empty() ? base : (base + kCursorLabelSep);
+  L.prefix = base;
   L.text_px = L.size >= 280 ? 32 : (L.size >= 160 ? 20 : 13);
   L.max_pill_w = L.size - 16;
   L.pad_x = std::max(8, L.size / 28);
@@ -660,6 +682,14 @@ std::vector<std::string> wrap_bubble_text_to_width(const std::string& text, int 
   return lines;
 }
 
+namespace {
+int bubble_line_height(int font_px, bool bold, bool newest) {
+  // Tight leading for multi-line bubbles (Style C).
+  const int lh = type_line_height(font_px, bold);
+  return newest ? std::max(font_px + 4, lh - 4) : std::max(font_px + 2, lh - 2);
+}
+}  // namespace
+
 std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem>& items, int width,
                                                 int height) {
   if (width < 64) width = 64;
@@ -668,7 +698,8 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
   const int left_pad = kBubbleLeftPadPx;
   const int right_pad = 16;
   const int bottom_pad = 18;
-  const int gap = 14;
+  // Style C: tight vertical stack, like the mockup.
+  const int gap = kBubbleStackGapPx;
   std::vector<BubbleLayout> laid;
   laid.reserve(items.size());
   int y = height - bottom_pad;
@@ -678,21 +709,21 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     L.kind = item.kind;
     L.newest = item.newest;
     L.dim = clampf(item.dim, 0.35f, 1.f);
-    const bool thought = item.kind == "thought";
+    L.stack_index = static_cast<int>(items.size()) - 1 - i;  // 0 = newest
     const bool typing = item.kind == "typing";
     if (item.newest) {
-      // Primary (newest, bottom-most) bubble: bold, plump pill sized to read like a
-      // speech bubble next to the cursor (~0.7x the cursor arrow height).
-      L.font_px = 54;
+      // Primary (newest, bottom-most) bubble: bold dark ink on crisp white,
+      // compact padding so the pill hugs its text.
+      L.font_px = 50;
       L.bold = true;
-      L.pad_x = 46;
-      L.pad_y = 36;
+      L.pad_x = 28;
+      L.pad_y = 18;
     } else {
-      // Older stacked bubbles keep the compact style.
-      L.font_px = typing ? 20 : (thought ? 18 : 22);
-      L.bold = !thought;
-      L.pad_x = typing ? 16 : (thought ? 14 : 16);
-      L.pad_y = typing ? 10 : (thought ? 10 : 12);
+      // Older stacked bubbles: smaller translucent white pills.
+      L.font_px = typing ? 26 : 28;
+      L.bold = true;
+      L.pad_x = 18;
+      L.pad_y = 9;
     }
     const std::string raw =
         typing ? std::string("* * *") : (item.text.empty() ? std::string(" ") : item.text);
@@ -705,36 +736,31 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     const int inner_w = std::max(8, max_w - L.pad_x * 2);
     L.lines = wrap_bubble_text_to_width(raw, inner_w, L.font_px, L.bold, kBubbleMaxLines);
     if (L.lines.empty()) L.lines.emplace_back(typing ? "* * *" : " ");
-    const int line_h = std::max(L.font_px + 6, type_line_height(L.font_px, L.bold) + 4);
+    const int line_h = bubble_line_height(L.font_px, L.bold, L.newest);
     int text_w = 0;
     for (const std::string& line : L.lines) {
       text_w = std::max(text_w, type_text_width(line, L.font_px, L.bold));
     }
-    const int min_w = item.newest ? 150 : (typing ? 72 : 96);
+    const int min_w = item.newest ? 120 : (typing ? 64 : 72);
     L.w = std::min(max_w, std::max(min_w, text_w + L.pad_x * 2));
     L.h = L.pad_y * 2 + line_h * static_cast<int>(L.lines.size());
-    if (item.newest && L.lines.size() == 1) {
-      // Short phrases stay a plump pill: at least ~1.9x wider than tall.
-      L.w = std::min(max_w, std::max(L.w, static_cast<int>(L.h * 1.9f)));
-    }
+    // Left-aligned with the primary bubble body.
     L.x = left_pad;
     y -= L.h;
     L.y = y;
     y -= gap;
-    if (item.kind == "thought") {
-      L.fill = {26, 30, 40, 195};
-      L.border = {90, 102, 122, 140};
-      L.text = {200, 210, 225, 230};
-    } else {
-      L.fill = {18, 22, 30, 232};
-      L.border = {96, 165, 250, 160};
-      L.text = {255, 255, 255, 255};
-    }
     if (item.newest) {
-      // Primary bubble reads bolder: stronger fill and brighter text.
-      L.fill.a = std::max<uint8_t>(L.fill.a, 236);
-      L.text = {255, 255, 255, 255};
-      L.border.a = std::max<uint8_t>(L.border.a, 190);
+      L.fill = {255, 255, 255, 252};
+      L.border = {255, 255, 255, 0};
+      L.text = {20, 24, 32, 255};
+    } else if (L.stack_index <= 1) {
+      L.fill = {255, 255, 255, 205};
+      L.border = {255, 255, 255, 0};
+      L.text = {24, 28, 36, 245};
+    } else {
+      L.fill = {255, 255, 255, 155};
+      L.border = {255, 255, 255, 0};
+      L.text = {24, 28, 36, 195};
     }
     laid.push_back(std::move(L));
   }
@@ -754,37 +780,35 @@ OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, i
   // Draw oldest first so the newest (with tail) sits on top.
   for (int i = static_cast<int>(laid.size()) - 1; i >= 0; --i) {
     BubbleLayout& L = laid[static_cast<size_t>(i)];
-    const Color fill = scale_alpha(L.fill, L.dim);
-    const Color border = scale_alpha(L.border, L.dim);
-    const Color text = scale_alpha(L.text, L.dim);
-    const int radius =
-        L.newest ? std::min(L.w / 2, L.h / 2) : std::min(L.h / 2, L.kind == "thought" ? 16 : 20);
-    const int border_w = L.newest ? 3 : 2;
-    outlined_round_rect(canvas, L.x, L.y, L.w, L.h, radius, fill, border, border_w);
+    // Style C alphas are explicit per stack slot (older pills are already
+    // translucent white), so the caller's age dim is not applied again.
+    const Color fill = L.fill;
+    const Color text = L.text;
+    const int radius = L.newest ? std::min(kBubblePrimaryRadiusPx, std::min(L.w / 2, L.h / 2))
+                                : std::min(L.w / 2, L.h / 2);
+    // Subtle soft drop shadow underneath.
+    const int shadow_a = L.newest ? 26 : 16;
+    for (int s = 3; s >= 1; --s) {
+      const int grow = s * 3;
+      canvas.fill_round_rect(L.x - grow, L.y - grow + 4 + s, L.w + grow * 2, L.h + grow * 2,
+                             radius + grow, {15, 18, 24, static_cast<uint8_t>(shadow_a)});
+    }
     if (L.newest) {
-      // Clear pointer tail on the left edge, aimed at the cursor: a short, wide
-      // wedge whose base sits inside the pill so it joins the body seamlessly.
+      // Smooth tucked left pointer: same crisp white as the body, no outline.
+      // Drawn before the body so the base is buried inside the rounded rect.
       const int mid_y = L.y + L.h / 2;
       const int tip_x = std::max(2, L.x - kBubblePrimaryTailPx);
-      const int base_x = L.x + std::min(radius, 28);
-      const int half = std::min(26, std::max(16, L.h / 5));
-      fill_triangle(canvas, tip_x, mid_y - 2, tip_x, mid_y + 2, base_x, mid_y - half - 3, border);
-      fill_triangle(canvas, tip_x, mid_y + 2, base_x, mid_y - half - 3, base_x, mid_y + half + 3,
-                    border);
-      fill_triangle(canvas, tip_x + 5, mid_y - 1, tip_x + 5, mid_y + 1, base_x, mid_y - half + 2,
-                    fill);
-      fill_triangle(canvas, tip_x + 5, mid_y + 1, base_x, mid_y - half + 2, base_x, mid_y + half - 2,
-                    fill);
+      const int base_x = L.x + radius + 6;
+      const int half = std::min(18, std::max(11, L.h / 7));
+      fill_triangle(canvas, tip_x, mid_y, base_x, mid_y - half, base_x, mid_y + half, fill);
     }
-    const int line_h = std::max(L.font_px + 6, type_line_height(L.font_px, L.bold) + 4);
+    canvas.fill_round_rect(L.x, L.y, L.w, L.h, radius, fill);
+    const int line_h = bubble_line_height(L.font_px, L.bold, L.newest);
     canvas.set_clip(L.x, L.y, L.w, L.h);
     int ty = L.y + L.pad_y;
     for (const std::string& line : L.lines) {
-      int tx = L.x + L.pad_x;
-      if (L.newest) {
-        const int lw = type_text_width(line, L.font_px, L.bold);
-        tx = L.x + std::max(L.pad_x, (L.w - lw) / 2);
-      }
+      // Left-aligned text, matching tile C.
+      const int tx = L.x + L.pad_x;
       type_draw_text(canvas, tx, ty, line, text, L.font_px, L.bold);
       ty += line_h;
     }

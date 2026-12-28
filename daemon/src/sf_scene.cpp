@@ -439,6 +439,18 @@ bool Scene::overlay_is_shown(const std::string& key) const {
   return it != overlay_present_.end() && it->second.visible == 1;
 }
 
+void Scene::route_status_to_bubble(const std::string& status) {
+  std::string text = sanitize_overlay_text(status);
+  while (!text.empty() && text.front() == ' ') text.erase(text.begin());
+  while (!text.empty() && text.back() == ' ') text.pop_back();
+  if (text.empty()) return;
+  // Skip if this status is already showing in the bubble stack.
+  for (const auto& b : bubbles_) {
+    if (b.text == text) return;
+  }
+  push_bubble(text, "thought", kBubbleTtlThoughtS);
+}
+
 void Scene::set_cursor_status(const std::string& status) {
   std::string next = sanitize_cursor_status(status);
   if (next == cursor_status_) return;
@@ -573,8 +585,15 @@ Json Scene::cursor_glide(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
   if (params.has("status") && params.at("status").is_string()) {
     set_cursor_status(params.at("status").as_string());
+    route_status_to_bubble(params.at("status").as_string());
   } else if (params.has("label") && params.at("label").is_string()) {
+    // Legacy alias: `label` on cursor_glide was a status string.
     set_cursor_status(params.at("label").as_string());
+    route_status_to_bubble(params.at("label").as_string());
+  }
+  if (params.has("cursor_label") && params.at("cursor_label").is_string()) {
+    set_cursor_label(params.at("cursor_label").as_string());
+    rendered_status_ = "\x1";
   }
   if (params.has("idle_timeout_s")) {
     idle_timeout_s_ = clampf(static_cast<float>(params.at("idle_timeout_s").as_number(idle_timeout_s_)),
@@ -658,6 +677,25 @@ Json Scene::cursor_glide(const Json& params) {
     r.set("avoided_panels", Json(staging.avoided_panels));
     r.set("clamped", Json(staging.clamped));
   }
+  return r;
+}
+
+Json Scene::cursor_set_label(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  std::string label;
+  if (params.has("label") && params.at("label").is_string()) {
+    label = params.at("label").as_string();
+  } else if (params.has("name") && params.at("name").is_string()) {
+    label = params.at("name").as_string();
+  }
+  set_cursor_label(label);
+  rendered_status_ = "\x1";  // force the cursor texture to rebake with the new name
+  std::string err;
+  if (cursor_overlay_ready_) refresh_cursor_texture(&err);
+  Json r = cursor_block_json(false);
+  r.set("ok", Json(err.empty()));
+  r.set("cursor_label", Json(cursor_label()));
+  if (!err.empty()) r.set("error", Json(err));
   return r;
 }
 
@@ -961,6 +999,7 @@ Json Scene::draw_callout(const Json& params) {
       params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
   if (params.has("status") && params.at("status").is_string()) {
     set_cursor_status(params.at("status").as_string());
+    route_status_to_bubble(params.at("status").as_string());
   } else if (cursor_first) {
     set_cursor_status("drawing");
   }
@@ -1173,6 +1212,7 @@ Json Scene::draw_3d_object(const Json& params) {
       params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
   if (params.has("status") && params.at("status").is_string()) {
     set_cursor_status(params.at("status").as_string());
+    route_status_to_bubble(params.at("status").as_string());
   } else if (cursor_first) {
     set_cursor_status("drawing");
   }

@@ -28,6 +28,7 @@ class Scene {
   Json cursor_glide(const Json& params);
   Json cursor_hide();
   Json cursor_bubble(const Json& params);
+  Json cursor_set_label(const Json& params);
   Json draw_callout(const Json& params);
   Json scroll_callout(const Json& params);
   Json draw_3d_object(const Json& params);
@@ -87,6 +88,8 @@ class Scene {
   Json bubbles_json(const std::chrono::steady_clock::time_point& now) const;
   Json bubbles_result(bool ok, const std::string& error = {}) const;
   void push_bubble(std::string text, std::string kind, float ttl_s);
+  // Status text is shown as a thought speech bubble, never in the name pill.
+  void route_status_to_bubble(const std::string& status);
   void clear_bubbles();
   void hide_bubbles_overlay();
   bool ensure_bubbles(std::string* error);

@@ -82,7 +82,7 @@ def _normalize(v: Vec3) -> Vec3:
 
 
 def cursor_overlay_hit_radius(width_m: float = CURSOR_OVERLAY_WIDTH_M) -> float:
-    """World-space sphere radius around the Grok cursor orb, including grab pad."""
+    """World-space sphere radius around the agent cursor orb, including grab pad."""
     return max(width_m * 0.5 + CURSOR_GRAB_PAD_M, 0.04)
 
 

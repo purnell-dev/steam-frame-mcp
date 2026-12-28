@@ -615,6 +615,16 @@ def cursor_hide() -> dict[str, Any]:
 
 
 @mcp.tool
+def cursor_set_label(label: str = "") -> dict[str, Any]:
+    """Set the agent name shown in the pill beneath the 3D cursor.
+
+    The pill shows only this name (default "MCP"); status text belongs in cursor speech bubbles.
+    Pass an empty label to restore the default.
+    """
+    return tools.cursor_set_label(label)
+
+
+@mcp.tool
 def cursor_bubble(
     text: str = "",
     kind: Literal["reply", "thought", "typing"] = "reply",
