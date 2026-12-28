@@ -100,18 +100,29 @@ constexpr const char* kCursorBubblesOverlayKey = "steam.frame.mcp.cursor_bubbles
 constexpr int kBubbleMaxVisible = 3;
 constexpr int kBubbleWrapChars = 36;
 constexpr int kBubbleMaxLines = 4;
-constexpr int kBubbleCanvasW = 512;
+// Wider canvas than the original 512 px so the enlarged primary bubble can keep
+// typical status phrases on one line. Overlay width in meters scales with it, so
+// one canvas pixel covers the same world distance as before.
+constexpr int kBubbleCanvasW = 1280;
 constexpr int kBubbleCanvasH = 640;
 constexpr float kBubbleTtlReplyS = 12.f;
 constexpr float kBubbleTtlThoughtS = 5.f;
 constexpr float kBubbleTtlTypingS = 15.f;
 constexpr float kBubbleFadeS = 0.8f;
-constexpr float kBubbleOffsetXM = 0.14f;
-constexpr float kBubbleOffsetYM = 0.05f;
+// Horizontal offset from the cursor overlay center to the primary bubble's tail
+// tip. The visible pointer arrow sits left of the overlay center and ends near
+// +0.01 m, so the tail lands just beside the arrow body without overlapping it.
+constexpr float kBubbleTailAnchorXM = 0.024f;
+// Primary bubble vertical center relative to the cursor overlay center.
+constexpr float kBubblePrimaryCenterYM = 0.0f;
+// Tail length of the primary bubble, canvas px (kept in sync with the rasterizer).
+constexpr int kBubblePrimaryTailPx = 34;
+constexpr int kBubbleLeftPadPx = 52;
 constexpr float kBubbleFollowHz = 12.f;
-constexpr float kBubbleWidthPerMeter = 0.24f;
-constexpr float kBubbleWidthMinM = 0.22f;
-constexpr float kBubbleWidthMaxM = 0.55f;
+constexpr float kBubbleCanvasScale = static_cast<float>(kBubbleCanvasW) / 512.f;
+constexpr float kBubbleWidthPerMeter = 0.24f * kBubbleCanvasScale;
+constexpr float kBubbleWidthMinM = 0.22f * kBubbleCanvasScale;
+constexpr float kBubbleWidthMaxM = 0.55f * kBubbleCanvasScale;
 
 inline bool is_bubble_kind(const std::string& kind) {
   return kind == "reply" || kind == "thought" || kind == "typing";

@@ -39,6 +39,7 @@ set(SF_CORE_SOURCES
   src/sf_spatial.cpp
   src/sf_raster.cpp
   src/sf_png.cpp
+  src/sf_overlay_tex.cpp
   src/sf_xcursor.cpp
   src/sf_type.cpp
   src/sf_vrchap.cpp

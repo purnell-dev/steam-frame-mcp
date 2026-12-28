@@ -665,10 +665,10 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
   if (width < 64) width = 64;
   if (height < 64) height = 64;
   type_init();
-  const int left_pad = 28;
+  const int left_pad = kBubbleLeftPadPx;
   const int right_pad = 16;
   const int bottom_pad = 18;
-  const int gap = 12;
+  const int gap = 14;
   std::vector<BubbleLayout> laid;
   laid.reserve(items.size());
   int y = height - bottom_pad;
@@ -680,10 +680,20 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     L.dim = clampf(item.dim, 0.35f, 1.f);
     const bool thought = item.kind == "thought";
     const bool typing = item.kind == "typing";
-    L.font_px = typing ? 20 : (thought ? 18 : 22);
-    L.bold = !thought;
-    L.pad_x = typing ? 16 : (thought ? 14 : 16);
-    L.pad_y = typing ? 10 : (thought ? 10 : 12);
+    if (item.newest) {
+      // Primary (newest, bottom-most) bubble: bold, plump pill sized to read like a
+      // speech bubble next to the cursor (~0.7x the cursor arrow height).
+      L.font_px = 54;
+      L.bold = true;
+      L.pad_x = 46;
+      L.pad_y = 36;
+    } else {
+      // Older stacked bubbles keep the compact style.
+      L.font_px = typing ? 20 : (thought ? 18 : 22);
+      L.bold = !thought;
+      L.pad_x = typing ? 16 : (thought ? 14 : 16);
+      L.pad_y = typing ? 10 : (thought ? 10 : 12);
+    }
     const std::string raw =
         typing ? std::string("* * *") : (item.text.empty() ? std::string(" ") : item.text);
     const int max_w = std::max(32, width - left_pad - right_pad);
@@ -695,8 +705,13 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     for (const std::string& line : L.lines) {
       text_w = std::max(text_w, type_text_width(line, L.font_px, L.bold));
     }
-    L.w = std::min(max_w, std::max(typing ? 72 : 96, text_w + L.pad_x * 2));
+    const int min_w = item.newest ? 150 : (typing ? 72 : 96);
+    L.w = std::min(max_w, std::max(min_w, text_w + L.pad_x * 2));
     L.h = L.pad_y * 2 + line_h * static_cast<int>(L.lines.size());
+    if (item.newest && L.lines.size() == 1) {
+      // Short phrases stay a plump pill: at least ~1.9x wider than tall.
+      L.w = std::min(max_w, std::max(L.w, static_cast<int>(L.h * 1.9f)));
+    }
     L.x = left_pad;
     y -= L.h;
     L.y = y;
@@ -709,6 +724,12 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
       L.fill = {18, 22, 30, 232};
       L.border = {96, 165, 250, 160};
       L.text = {255, 255, 255, 255};
+    }
+    if (item.newest) {
+      // Primary bubble reads bolder: stronger fill and brighter text.
+      L.fill.a = std::max<uint8_t>(L.fill.a, 236);
+      L.text = {255, 255, 255, 255};
+      L.border.a = std::max<uint8_t>(L.border.a, 190);
     }
     laid.push_back(std::move(L));
   }
@@ -731,19 +752,35 @@ OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, i
     const Color fill = scale_alpha(L.fill, L.dim);
     const Color border = scale_alpha(L.border, L.dim);
     const Color text = scale_alpha(L.text, L.dim);
-    const int radius = std::min(L.h / 2, L.kind == "thought" ? 16 : 20);
-    outlined_round_rect(canvas, L.x, L.y, L.w, L.h, radius, fill, border, 2);
+    const int radius =
+        L.newest ? std::min(L.w / 2, L.h / 2) : std::min(L.h / 2, L.kind == "thought" ? 16 : 20);
+    const int border_w = L.newest ? 3 : 2;
+    outlined_round_rect(canvas, L.x, L.y, L.w, L.h, radius, fill, border, border_w);
     if (L.newest) {
+      // Clear pointer tail on the left edge, aimed at the cursor: a short, wide
+      // wedge whose base sits inside the pill so it joins the body seamlessly.
       const int mid_y = L.y + L.h / 2;
-      const int tip_x = std::max(2, L.x - 16);
-      fill_triangle(canvas, tip_x, mid_y, L.x + 2, mid_y - 11, L.x + 2, mid_y + 11, border);
-      fill_triangle(canvas, tip_x + 3, mid_y, L.x + 4, mid_y - 8, L.x + 4, mid_y + 8, fill);
+      const int tip_x = std::max(2, L.x - kBubblePrimaryTailPx);
+      const int base_x = L.x + std::min(radius, 28);
+      const int half = std::min(26, std::max(16, L.h / 5));
+      fill_triangle(canvas, tip_x, mid_y - 2, tip_x, mid_y + 2, base_x, mid_y - half - 3, border);
+      fill_triangle(canvas, tip_x, mid_y + 2, base_x, mid_y - half - 3, base_x, mid_y + half + 3,
+                    border);
+      fill_triangle(canvas, tip_x + 5, mid_y - 1, tip_x + 5, mid_y + 1, base_x, mid_y - half + 2,
+                    fill);
+      fill_triangle(canvas, tip_x + 5, mid_y + 1, base_x, mid_y - half + 2, base_x, mid_y + half - 2,
+                    fill);
     }
     const int line_h = std::max(L.font_px + 6, type_line_height(L.font_px, L.bold) + 4);
     canvas.set_clip(L.x, L.y, L.w, L.h);
     int ty = L.y + L.pad_y;
     for (const std::string& line : L.lines) {
-      type_draw_text(canvas, L.x + L.pad_x, ty, line, text, L.font_px, L.bold);
+      int tx = L.x + L.pad_x;
+      if (L.newest) {
+        const int lw = type_text_width(line, L.font_px, L.bold);
+        tx = L.x + std::max(L.pad_x, (L.w - lw) / 2);
+      }
+      type_draw_text(canvas, tx, ty, line, text, L.font_px, L.bold);
       ty += line_h;
     }
     canvas.clear_clip();
