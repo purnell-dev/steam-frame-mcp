@@ -3542,6 +3542,67 @@ static bool overlay_text_like(const sf::OverlayTexture& tex, int x, int y) {
   return true;
 }
 
+static void test_cursor_pill_tuck() {
+  unsetenv("SF_CURSOR_LABEL");
+  sf::set_cursor_label("");
+  // Approved tuck on the 320 px canvas: arrow bottom-left tip (52, 214),
+  // pill top on that row, pill left anchored 14 px right of the tip (x = 66).
+  const char* names[] = {"MCP", "Grok", "Gen AI Dev", "Steam Frame MCP",
+                         "Primary Developer Agent 0123456"};
+  int prev_w = 0;
+  for (const char* name : names) {
+    sf::set_cursor_label(name);
+    const auto pill = sf::cursor_pill_layout(320, "drawing");
+    CHECK(pill.prefix == name);
+    CHECK(pill.status.empty());
+    CHECK(pill.pill_x == 66);
+    CHECK(pill.pill_y == 214);
+    // Left-anchored just right of the tip: never starts left of it.
+    CHECK(pill.pill_x > 52);
+    // Grows to the right with longer names, same anchor.
+    CHECK(pill.pill_w >= prev_w);
+    prev_w = pill.pill_w;
+    // Whole name fits inside the pill (no clipping) and the pill plus its
+    // 1 px outline stays inside the texture with the 8 px right margin.
+    CHECK(pill.prefix_w + pill.pad_x * 2 <= pill.pill_w);
+    CHECK(pill.pill_x + pill.pill_w + 1 <= 320 - 8);
+    CHECK(pill.pill_y + pill.pill_h + 1 <= 320);
+    CHECK(!pill.marquee);
+
+    // Rendered pill: outline top row is pill_y - 1, nothing of the pill is
+    // drawn left of pill_x - 1 or past the right margin.
+    const auto tex = sf::render_cursor_orb(320, "", 0.f);
+    int pill_left = tex.width;
+    int pill_right = -1;
+    for (int y = pill.pill_y - 1; y < pill.pill_y + pill.pill_h + 1; ++y) {
+      for (int x = 64; x < tex.width; ++x) {
+        const size_t i = static_cast<size_t>((y * tex.width + x) * 4);
+        const bool outline = tex.rgba[i] == 84 && tex.rgba[i + 1] == 105 && tex.rgba[i + 2] == 130;
+        if (!outline) continue;
+        pill_left = std::min(pill_left, x);
+        pill_right = std::max(pill_right, x);
+      }
+    }
+    CHECK(pill_right > 0);
+    CHECK(pill_left >= pill.pill_x - 1);
+    CHECK(pill_right <= 320 - 8);
+  }
+  // Short and medium names keep the full 32 px text.
+  sf::set_cursor_label("Gen AI Dev");
+  CHECK(sf::cursor_pill_layout(320, "").text_px == 32);
+  // Scaled canvases keep the same proportions.
+  sf::set_cursor_label("Grok");
+  const auto half = sf::cursor_pill_layout(160, "");
+  CHECK(half.pill_x == (66 * 160 + 160) / 320);
+  CHECK(half.pill_y == (214 * 160 + 160) / 320);
+
+  // Thought bubbles stay referential to the cursor overlay, not the pill:
+  // their anchor constants are unchanged by the tuck.
+  CHECK(std::fabs(sf::kBubbleTailAnchorXM - 0.020f) < 1e-6f);
+  CHECK(std::fabs(sf::kBubblePrimaryCenterYM - 0.0f) < 1e-6f);
+  sf::set_cursor_label("");
+}
+
 static void test_overlay_ascii_marquee_and_bubbles() {
   CHECK(sf::sanitize_overlay_text("Grok \xC2\xB7 drawing") == "Grok - drawing");
   CHECK(sf::sanitize_overlay_text("hello\xE2\x80\x94world") == "hello-world");
@@ -4211,6 +4272,7 @@ int main() {
   test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();
+  test_cursor_pill_tuck();
   test_overlay_ascii_marquee_and_bubbles();
   test_mock_scene();
   test_cursor_bubbles();
