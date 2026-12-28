@@ -712,16 +712,16 @@ std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem
     L.stack_index = static_cast<int>(items.size()) - 1 - i;  // 0 = newest
     const bool typing = item.kind == "typing";
     if (item.newest) {
-      // Primary (newest, bottom-most) bubble: bold dark ink on crisp white,
-      // compact padding so the pill hugs its text.
+      // Primary (newest, bottom-most) bubble: regular-weight dark ink on crisp
+      // white, compact padding so the pill hugs its text.
       L.font_px = 50;
-      L.bold = true;
+      L.bold = false;
       L.pad_x = 28;
       L.pad_y = 18;
     } else {
-      // Older stacked bubbles: smaller translucent white pills.
+      // Older stacked bubbles: smaller translucent white pills, regular weight.
       L.font_px = typing ? 26 : 28;
-      L.bold = true;
+      L.bold = false;
       L.pad_x = 18;
       L.pad_y = 9;
     }
