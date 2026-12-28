@@ -4107,6 +4107,10 @@ static void test_style_c_bubbles_and_name_pill() {
   items.push_back(newest);
   auto laid = sf::layout_cursor_bubbles(items);
   CHECK(laid.size() == 3u);
+  // Style C speech bubble text is regular weight.
+  CHECK(!laid[0].bold);
+  CHECK(!laid[1].bold);
+  CHECK(!laid[2].bold);
   // Style C colors: crisp white primary, translucent white older pills, dark ink.
   CHECK(laid[0].fill.r == 255 && laid[0].fill.g == 255 && laid[0].fill.b == 255);
   CHECK(laid[0].fill.a == 252);
