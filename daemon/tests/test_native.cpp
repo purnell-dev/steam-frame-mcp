@@ -4485,6 +4485,249 @@ static void test_surface_outline_persist() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+
+static std::vector<const sf::Model3D*> outline_pieces(sf::Scene& scene) {
+  std::vector<const sf::Model3D*> out;
+  for (const auto& m : scene.scenegraph().models()) {
+    if (m.helper && m.id.rfind("__sf_outline_", 0) == 0) out.push_back(&m);
+  }
+  return out;
+}
+
+static const sf::Model3D* outline_piece(sf::Scene& scene, const std::string& suffix_id) {
+  for (const auto* m : outline_pieces(scene)) {
+    if (m->id == suffix_id) return m;
+  }
+  return nullptr;
+}
+
+static void test_c3_outline_yaw_consistency() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-c3-yaw-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const float yaw = 0.6f;
+  sf::Json mark = sf::Json::object();
+  mark.set("name", sf::Json("desk"));
+  mark.set("x", sf::Json(0.1));
+  mark.set("y", sf::Json(0.835));
+  mark.set("z", sf::Json(-0.2));
+  mark.set("width_m", sf::Json(0.8));
+  mark.set("depth_m", sf::Json(0.5));
+  mark.set("yaw_rad", sf::Json(yaw));
+  sf::Json made = scene.mark_surface(mark);
+  CHECK(made.at("ok").as_bool());
+  const std::string sid = made.at("id").as_string();
+  sf::Surface s;
+  s.center = {0.1f, 0.8f, -0.2f};
+  s.width_m = 0.8f;
+  s.depth_m = 0.5f;
+  s.yaw_rad = yaw;
+  const std::string pre = "__sf_outline_" + sid + "_";
+  const bool c3 = outline_piece(scene, pre + "fill") != nullptr;
+  if (c3) {
+    // Corner bracket arm caps sit at the arm tips; the bracket elbow is the corner.
+    // Near/far bars sit exactly mid-span on the +/-Z local edges.
+    sf::Vec3 bars[2];
+    sf::surface_bar_centers(s, bars);
+    const sf::Model3D* bn = outline_piece(scene, pre + "bn");
+    const sf::Model3D* bf = outline_piece(scene, pre + "bf");
+    CHECK(bn && bf);
+    if (bn) {
+      CHECK(std::fabs(bn->position.x - bars[0].x) < 1e-4f);
+      CHECK(std::fabs(bn->position.z - bars[0].z) < 1e-4f);
+      // Bar runs along the surface's local X axis.
+      const sf::Vec3 ax = sf::quat_rotate(bn->rotation, {1.f, 0.f, 0.f});
+      const sf::Vec3 want = sf::rotate_yaw({1.f, 0.f, 0.f}, yaw);
+      CHECK(std::fabs(ax.x - want.x) < 1e-4f && std::fabs(ax.z - want.z) < 1e-4f);
+    }
+    if (bf) {
+      CHECK(std::fabs(bf->position.x - bars[1].x) < 1e-4f);
+      CHECK(std::fabs(bf->position.z - bars[1].z) < 1e-4f);
+    }
+    // Fill lies flat: its normal (+/-Z of the square) points up.
+    const sf::Model3D* fill = outline_piece(scene, pre + "fill");
+    const sf::Vec3 n = sf::quat_rotate(fill->rotation, {0.f, 0.f, -1.f});
+    CHECK(n.y > 0.99f);
+    // Each bracket's outer corner is the surface corner: the two arm caps are
+    // kBracketLengthM from the corner along the edges, so their midpoint offset
+    // from the corner points inward. Check the elbow arc midpoint is near corner.
+    sf::Vec3 corners[4];
+    sf::surface_corners(s, corners);
+    for (int i = 0; i < 4; ++i) {
+      const sf::Model3D* capx = outline_piece(scene, pre + "k" + std::to_string(i) + "cx");
+      const sf::Model3D* capz = outline_piece(scene, pre + "k" + std::to_string(i) + "cz");
+      CHECK(capx && capz);
+      if (!capx || !capz) continue;
+      const float dx = capx->position.x - corners[i].x, dz = capx->position.z - corners[i].z;
+      const float ex = capz->position.x - corners[i].x, ez = capz->position.z - corners[i].z;
+      CHECK(std::fabs(std::sqrt(dx * dx + dz * dz) - sf::kBracketLengthM) < 1e-3f);
+      CHECK(std::fabs(std::sqrt(ex * ex + ez * ez) - sf::kBracketLengthM) < 1e-3f);
+      // Caps are flat on the surface plane.
+      CHECK(std::fabs(capx->position.y - s.center.y) < 0.01f);
+    }
+    // Every piece uses the surface yaw: bracket X arm direction equals local X rotated by yaw.
+    const sf::Model3D* arm = outline_piece(scene, pre + "k0ax");
+    CHECK(arm);
+    if (arm) {
+      const sf::Vec3 ax = sf::quat_rotate(arm->rotation, {1.f, 0.f, 0.f});
+      const sf::Vec3 want = sf::rotate_yaw({1.f, 0.f, 0.f}, yaw);
+      CHECK(std::fabs(ax.x - want.x) < 1e-4f && std::fabs(ax.z - want.z) < 1e-4f);
+    }
+  } else {
+    // Legacy fallback: edge pieces align with the corner-derived edge midpoints.
+    sf::Vec3 corners[4];
+    sf::surface_corners(s, corners);
+    const sf::Model3D* e0 = outline_piece(scene, pre + "e0");
+    CHECK(e0);
+    if (e0) {
+      const sf::Vec3 mid = (corners[0] + corners[1]) * 0.5f;
+      CHECK(std::fabs(e0->position.x - mid.x) < 1e-4f);
+      CHECK(std::fabs(e0->position.z - mid.z) < 1e-4f);
+      const sf::Vec3 ax = sf::quat_rotate(e0->rotation, {0.f, 0.f, 1.f});
+      const sf::Vec3 want = sf::rotate_yaw({0.f, 0.f, 1.f}, yaw);
+      CHECK(std::fabs(std::fabs(ax.x) - std::fabs(want.x)) < 1e-4f);
+      CHECK(std::fabs(ax.z - want.z) < 1e-4f || std::fabs(ax.z + want.z) < 1e-4f);
+    }
+  }
+  std::printf("c3 outline style: %s\n", c3 ? "stock C3" : "legacy fallback");
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static sf::Json c3_mark(sf::Scene& scene, double x, double z, double yaw = 0.0) {
+  sf::Json mark = sf::Json::object();
+  mark.set("name", sf::Json("desk"));
+  mark.set("x", sf::Json(x));
+  mark.set("y", sf::Json(0.835));
+  mark.set("z", sf::Json(z));
+  mark.set("width_m", sf::Json(0.8));
+  mark.set("depth_m", sf::Json(0.5));
+  mark.set("yaw_rad", sf::Json(yaw));
+  mark.set("show_outline", sf::Json(false));
+  return scene.mark_surface(mark);
+}
+
+static void c3_show(sf::Scene& scene, const std::string& id) {
+  sf::Json show = sf::Json::object();
+  show.set("surface_id", sf::Json(id));
+  show.set("persist", sf::Json(true));
+  CHECK(scene.show_surface_outline_for(show).at("outline_visible").as_bool());
+}
+
+static void test_outline_grip_grab_and_bar_move() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-c3-grab-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, 0.0)["id"].as_string();
+  c3_show(scene, sid);
+
+  // Grip-grab corner 0 (+0.4, +0.25) and drag it outward.
+  sf::ControllerSample hand = resting_hand("right", {0.4f, 0.85f, 0.25f});
+  hand.origin = {0.4f, 1.2f, 0.25f};
+  hand.direction = {0.f, -1.f, 0.f};
+  hand.grip_value = 0.9f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  hand.origin = {0.5f, 1.2f, 0.35f};
+  hand.pose.position = {0.5f, 0.85f, 0.35f};
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  sf::Json listed = scene.list_surfaces();
+  const sf::Json& s0 = listed.at("surfaces").items()[0];
+  CHECK(std::fabs(s0.at("width_m").as_number() - 0.9) < 1e-3);
+  CHECK(std::fabs(s0.at("depth_m").as_number() - 0.6) < 1e-3);
+  hand.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+
+  // Grip-grab the near bar (mid-span of +Z edge) and move the surface.
+  listed = scene.list_surfaces();
+  const sf::Json& s1 = listed.at("surfaces").items()[0];
+  const float cx = static_cast<float>(s1.at("x").as_number());
+  const float cz = static_cast<float>(s1.at("z").as_number());
+  const float w1 = static_cast<float>(s1.at("width_m").as_number());
+  const float d1 = static_cast<float>(s1.at("depth_m").as_number());
+  const float yaw1 = static_cast<float>(s1.at("yaw_rad").as_number());
+  const float bar_z = cz + d1 * 0.5f;
+  hand.origin = {cx, 1.2f, bar_z};
+  hand.pose.position = {cx, 0.85f, bar_z};
+  hand.grip_value = 0.9f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  hand.origin = {cx + 0.2f, 1.2f, bar_z - 0.1f};
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  listed = scene.list_surfaces();
+  const sf::Json& s2 = listed.at("surfaces").items()[0];
+  CHECK(std::fabs(s2.at("x").as_number() - (cx + 0.2)) < 1e-3);
+  CHECK(std::fabs(s2.at("z").as_number() - (cz - 0.1)) < 1e-3);
+  CHECK(std::fabs(s2.at("width_m").as_number() - w1) < 1e-4);
+  CHECK(std::fabs(s2.at("depth_m").as_number() - d1) < 1e-4);
+  CHECK(std::fabs(s2.at("yaw_rad").as_number() - yaw1) < 1e-5);
+  CHECK(std::fabs(s2.at("y").as_number() - 0.8) < 1e-4);
+  hand.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  // persist outline stays after release.
+  CHECK(scene.list_surfaces().at("outline_visible").as_bool());
+
+  // Trigger still works on the far bar.
+  listed = scene.list_surfaces();
+  const sf::Json& s3 = listed.at("surfaces").items()[0];
+  const float cx3 = static_cast<float>(s3.at("x").as_number());
+  const float cz3 = static_cast<float>(s3.at("z").as_number());
+  hand.origin = {cx3, 1.2f, cz3 - d1 * 0.5f};
+  hand.trigger_value = 1.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  hand.origin = {cx3 - 0.1f, 1.2f, cz3 - d1 * 0.5f};
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+  listed = scene.list_surfaces();
+  CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - (cx3 - 0.1)) < 1e-3);
+  hand.trigger_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_outline_handoff_despawns_previous() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-c3-handoff-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const std::string a = c3_mark(scene, 0.0, 0.0)["id"].as_string();
+  // Far away so the proximity override does not replace the first surface.
+  const std::string b = c3_mark(scene, 3.0, 0.0)["id"].as_string();
+  CHECK(a != b);
+  CHECK(scene.list_surfaces().at("surfaces").items().size() == 2);
+  c3_show(scene, a);
+  const size_t count_a = outline_pieces(scene).size();
+  CHECK(count_a > 0);
+  c3_show(scene, b);
+  auto pieces = outline_pieces(scene);
+  CHECK(pieces.size() == count_a);
+  for (const auto* m : pieces) {
+    CHECK(m->id.rfind("__sf_outline_" + b + "_", 0) == 0);
+  }
+  CHECK(scene.list_surfaces().at("outline_surface_id").as_string() == b);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -4523,6 +4766,9 @@ int main() {
   test_surface_proximity_override();
   test_surface_outline_persist();
   test_corner_handle_resize();
+  test_c3_outline_yaw_consistency();
+  test_outline_grip_grab_and_bar_move();
+  test_outline_handoff_despawns_previous();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();
   test_physics_poke_and_grab();

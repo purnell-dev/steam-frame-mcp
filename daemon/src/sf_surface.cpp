@@ -183,6 +183,94 @@ int pick_corner_hit(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 contro
   return best;
 }
 
+void surface_bar_centers(const Surface& s, Vec3 out[2]) {
+  const float hz = s.depth_m * 0.5f;
+  const Vec3 local[2] = {{0.f, 0.f, hz}, {0.f, 0.f, -hz}};
+  for (int i = 0; i < 2; ++i) {
+    out[i] = s.center + rotate_yaw(local[i], s.yaw_rad);
+    out[i].y = s.center.y;
+  }
+}
+
+float surface_bar_length(const Surface& s) {
+  // Keep the bar clear of the corner brackets on narrow surfaces.
+  const float room = s.width_m - 2.f * kBracketLengthM - 0.02f;
+  return std::max(0.04f, std::min(kGrabBarLengthM, room));
+}
+
+namespace {
+
+// Distance in the surface plane (XZ) from a world point to a handle.
+float xz_distance(Vec3 a, Vec3 b) {
+  const float dx = a.x - b.x;
+  const float dz = a.z - b.z;
+  return std::sqrt(dx * dx + dz * dz);
+}
+
+float bar_distance(const Surface& s, int bar, Vec3 p) {
+  Vec3 bars[2];
+  surface_bar_centers(s, bars);
+  const Vec3 c = bars[bar];
+  const Vec3 local = rotate_yaw(p - c, -s.yaw_rad);
+  const float half = surface_bar_length(s) * 0.5f;
+  const float dx = std::max(0.f, std::fabs(local.x) - half);
+  return std::sqrt(dx * dx + local.z * local.z);
+}
+
+}  // namespace
+
+int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos) {
+  Vec3 corners[4];
+  surface_corners(s, corners);
+  Vec3 bars[2];
+  surface_bar_centers(s, bars);
+  // Prefer where the pointing ray meets the surface plane; fall back to the
+  // controller position (direct touch) when the ray misses the plane.
+  Vec3 probe;
+  const bool ray_plane = ray_hit_plane_y(ray_origin, ray_dir, s.center.y, &probe);
+  if (ray_plane) {
+    int best = -1;
+    float best_score = 1e9f;
+    for (int i = 0; i < 4; ++i) {
+      const float d = xz_distance(probe, corners[i]);
+      if (d <= kCornerHitRadiusM && d < best_score) {
+        best_score = d;
+        best = i;
+      }
+    }
+    if (best >= 0) return best;
+    for (int b = 0; b < 2; ++b) {
+      const float d = bar_distance(s, b, probe);
+      if (d <= kBarHitRadiusM && d < best_score) {
+        best_score = d;
+        best = kOutlineNearBar + b;
+      }
+    }
+    if (best >= 0) return best;
+  }
+  int best = -1;
+  float best_score = 1e9f;
+  for (int i = 0; i < 4; ++i) {
+    const float d = length(controller_pos - corners[i]) / kCornerHitProximityM;
+    if (d <= 1.f && d < best_score) {
+      best_score = d;
+      best = i;
+    }
+  }
+  if (best >= 0) return best;
+  for (int b = 0; b < 2; ++b) {
+    Vec3 q = controller_pos;
+    q.y = s.center.y;
+    const float d = bar_distance(s, b, q) / kBarHitProximityM;
+    const float dy = std::fabs(controller_pos.y - s.center.y);
+    if (d <= 1.f && dy <= kBarHitProximityM && d < best_score) {
+      best_score = d;
+      best = kOutlineNearBar + b;
+    }
+  }
+  return best;
+}
+
 Surface resize_surface_corner(const Surface& s, int corner, Vec3 world_point) {
   Surface out = s;
   if (corner < 0 || corner > 3) return out;

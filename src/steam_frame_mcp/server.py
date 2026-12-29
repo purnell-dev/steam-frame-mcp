@@ -951,8 +951,9 @@ def mark_surface(
 def show_surface_outline(
     surface_id: str = "", visible: bool = True, persist: bool = False
 ) -> dict[str, Any]:
-    """Show (or hide with visible=false) the outline and 4 draggable corner
-    handles for a registered surface, e.g. one found silently by resting detection.
+    """Show (or hide with visible=false) the outline for a registered surface,
+    e.g. one found silently by resting detection: rounded corner brackets resize
+    it and mid-span grab bars on the near and far edges move it (trigger or grip).
     Defaults to the most recently registered surface when surface_id is empty.
     The outline auto-fades after a few seconds unless persist=true, which keeps it
     visible until it is hidden with visible=false."""
