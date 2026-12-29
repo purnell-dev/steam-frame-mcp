@@ -17,10 +17,10 @@ constexpr float kRestingMaxY = 1.45f;
 constexpr float kRestingMinHmdXZ = 0.35f;
 constexpr float kRestingTriggerMax = 0.25f;
 // Once a hand has fired, the latch holds until the controller genuinely leaves:
-// displaced from the fired position by more than this, trigger/grip pressed, or
-// tracking lost for longer than kRestingLostGraceS. Per-frame jitter never re-arms it.
+// displaced from the fired position by more than this, or trigger/grip pressed.
+// Per-frame jitter and tracking dropouts (Frame controllers drop to
+// Calibrating_InProgress for seconds while lying still) never re-arm it.
 constexpr float kRestingRearmMoveM = 0.05f;
-constexpr float kRestingLostGraceS = 0.5f;
 constexpr float kRestingGripMax = 0.6f;
 constexpr float kControllerShellOffsetM = 0.035f;
 constexpr float kDefaultSurfaceWidthM = 0.80f;
@@ -32,9 +32,11 @@ constexpr float kSurfaceOverrideMarginM = 0.15f;
 constexpr float kSurfaceOverrideHeightTolM = 0.10f;
 constexpr float kCornerHandleRadiusM = 0.045f;
 constexpr float kCornerProximityM = 0.07f;
-// C3 outline handles: rounded L-brackets (arm length) at the corners and grab-bar
-// pills mid-span on the near (+Z local) and far (-Z local) edges.
-constexpr float kBracketLengthM = 0.09f;
+// C3 outline handles: flat square slabs tucked inside each corner and straight
+// grab bars mid-span on the near (+Z local) and far (-Z local) edges.
+constexpr float kCornerHandleSizeM = 0.04f;
+constexpr float kCornerHandleHitSizeM = 0.055f;
+constexpr float kBracketLengthM = 0.09f;  // keeps grab bars clear of the corner handles
 constexpr float kBracketStrokeM = 0.018f;
 constexpr float kGrabBarLengthM = 0.26f;
 constexpr float kGrabBarThicknessM = 0.0098f;
@@ -43,11 +45,15 @@ constexpr float kCornerHitRadiusM = 0.075f;
 constexpr float kCornerHitProximityM = 0.09f;
 constexpr float kBarHitRadiusM = 0.05f;
 constexpr float kBarHitProximityM = 0.07f;
-// Outline handle ids: 0..3 corners (same order as surface_corners), 4 near bar, 5 far bar.
+// Outline handle ids: 0..3 corners (same order as surface_corners), 4 near bar,
+// 5 far bar, 6 translucent fill (move + rotate).
 constexpr int kOutlineNearBar = 4;
 constexpr int kOutlineFarBar = 5;
+constexpr int kOutlineFill = 6;
 constexpr float kOutlineFadeUntouchedS = 3.0f;
 constexpr float kOutlineFadeAfterDragS = 2.0f;
+constexpr float kOutlineFadeExplicitDefaultS = 30.0f;
+constexpr float kDefaultSurfaceColorOpacity = 0.28f;
 constexpr float kMinSurfaceSizeM = 0.08f;
 
 struct Surface {
@@ -60,6 +66,10 @@ struct Surface {
   std::string source = "manual";  // resting | manual
   // Passive resting surfaces are session-only (never written to surfaces.json).
   bool persistent = true;
+  // Opt-in persistent surface fill color ("#rrggbb", empty = none). View-only
+  // when the surface outline is not actively shown.
+  std::string color;
+  float color_opacity = kDefaultSurfaceColorOpacity;
 };
 
 constexpr int kMaxPassiveSurfaces = 4;
@@ -87,20 +97,22 @@ struct RestingHandState {
   float still_s = 0.f;
   bool fired = false;
   Vec3 fired_position;   // where the hand was when it fired
-  float lost_s = 0.f;    // time since tracking was lost while fired
 };
 
 struct SurfaceVisualizer {
   std::string surface_id;
   bool visible = false;
   bool dragging = false;
-  bool sticky = false;  // keep visible until explicitly hidden (no auto-fade)
-  int drag_corner = -1;  // outline handle being dragged (0..3 corner, 4/5 bar)
+  bool explicit_show = false;  // shown via show_surface_outline (uses fade_after_s)
+  int drag_corner = -1;  // outline handle being dragged (0..3 corner, 4/5 bar, 6 fill)
   int hover_handle = -1;
-  Vec3 drag_offset{};  // bar move: surface center minus grab point (world)
+  Vec3 drag_offset{};  // bar/fill move: surface center minus grab point at start (world)
+  float drag_start_yaw = 0.f;
+  float drag_start_hand_yaw = 0.f;
   std::string drag_hand;
   float age_s = 0.f;
   float fade_after_s = kOutlineFadeUntouchedS;
+  float base_fade_after_s = kOutlineFadeUntouchedS;
   float opacity = 0.55f;
 };
 
@@ -125,6 +137,10 @@ struct SurfaceOverrideResult {
 
 bool surface_contains_xz(const Surface& s, Vec3 p, float height_tol_m = kSurfaceHeightTolM);
 void surface_corners(const Surface& s, Vec3 out[4]);
+// World centers of the 4 corner square handles, tucked inside the rectangle.
+void surface_corner_handle_centers(const Surface& s, Vec3 out[4]);
+// Normalize "#rgb" or "#rrggbb" (with or without leading '#') to lowercase "#rrggbb".
+bool normalize_hex_color(const std::string& in, std::string* out);
 Vec3 surface_local_xz(const Surface& s, Vec3 world);
 int pick_corner_hit(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos);
 // World centers of the near (out[0]) and far (out[1]) mid-span grab bars.

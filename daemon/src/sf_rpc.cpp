@@ -152,6 +152,12 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "show_surface_outline") {
     return json_rpc_result(id, scene_->show_surface_outline_for(params));
   }
+  if (method == "set_surface_color") {
+    return json_rpc_result(id, scene_->set_surface_color(params));
+  }
+  if (method == "toggle_surfaces_hidden") {
+    return json_rpc_result(id, scene_->toggle_surfaces_hidden(params));
+  }
   if (method == "apply_impulse") {
     return json_rpc_result(id, scene_->apply_impulse(params));
   }

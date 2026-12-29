@@ -741,8 +741,9 @@ class MockDaemon:
             for sid in replaced:
                 self.surfaces.pop(sid, None)
             self.surfaces[surface_id] = surface
-            if bool(params.get("show_outline", True)):
+            if bool(params.get("show_outline", True)) and not getattr(self, "surfaces_hidden", False):
                 self.outline_surface_id = surface_id
+                self.outline_fade_after_s = 3.0
             elif self.outline_surface_id in replaced:
                 self.outline_surface_id = ""
             result = {
@@ -761,34 +762,88 @@ class MockDaemon:
                 self.outline_surface_id = ""
             result = {"ok": existed, "id": surface_id, "removed": existed}
         elif method == "list_surfaces":
+            hidden = getattr(self, "surfaces_hidden", False)
             result = {
                 "ok": True,
                 "surfaces": list(self.surfaces.values()),
-                "outline_visible": bool(self.outline_surface_id),
-                "outline_surface_id": self.outline_surface_id,
-                "outline_persist": bool(self.outline_surface_id)
-                and getattr(self, "outline_persist", False),
+                "outline_visible": bool(self.outline_surface_id) and not hidden,
+                "outline_surface_id": "" if hidden else self.outline_surface_id,
+                "outline_fade_after_s": (
+                    float(getattr(self, "outline_fade_after_s", 0.0))
+                    if (self.outline_surface_id and not hidden)
+                    else 0.0
+                ),
+                "surfaces_hidden": hidden,
             }
         elif method == "show_surface_outline":
+            surface_id = str(params.get("surface_id") or params.get("id") or "")
+            hidden = getattr(self, "surfaces_hidden", False)
+            fade_after_s = float(params.get("fade_after_s") or 30.0)
+            if not surface_id and self.surfaces:
+                surface_id = list(self.surfaces)[-1]
+            if surface_id not in self.surfaces:
+                result = {
+                    "ok": False,
+                    "id": surface_id,
+                    "error": "unknown surface id",
+                    "surfaces_hidden": hidden,
+                }
+            else:
+                if bool(params.get("visible", True)):
+                    if not hidden:
+                        self.outline_surface_id = surface_id
+                        self.outline_fade_after_s = fade_after_s
+                elif self.outline_surface_id == surface_id:
+                    self.outline_surface_id = ""
+                result = {
+                    "ok": True,
+                    "id": surface_id,
+                    "outline_visible": (self.outline_surface_id == surface_id) and not hidden,
+                    "outline_surface_id": "" if hidden else self.outline_surface_id,
+                    "fade_after_s": fade_after_s,
+                    "surfaces_hidden": hidden,
+                }
+        elif method == "set_surface_color":
             surface_id = str(params.get("surface_id") or params.get("id") or "")
             if not surface_id and self.surfaces:
                 surface_id = list(self.surfaces)[-1]
             if surface_id not in self.surfaces:
                 result = {"ok": False, "id": surface_id, "error": "unknown surface id"}
             else:
-                if bool(params.get("visible", True)):
-                    self.outline_surface_id = surface_id
-                    self.outline_persist = bool(params.get("persist", params.get("sticky", False)))
-                elif self.outline_surface_id == surface_id:
-                    self.outline_surface_id = ""
-                    self.outline_persist = False
+                surface = self.surfaces[surface_id]
+                color = params.get("color")
+                if color is None or color == "":
+                    surface["color"] = None
+                elif isinstance(color, str):
+                    raw = color[1:] if color.startswith("#") else color
+                    if len(raw) not in (3, 6) or any(c not in "0123456789abcdefABCDEF" for c in raw):
+                        result = {"ok": False, "id": surface_id, "error": "invalid hex color"}
+                        return result
+                    if len(raw) == 3:
+                        raw = "".join(c * 2 for c in raw)
+                    surface["color"] = "#" + raw.lower()
+                if params.get("opacity") is not None:
+                    surface["color_opacity"] = max(0.05, min(1.0, float(params["opacity"])))
+                else:
+                    surface.setdefault("color_opacity", 0.28)
+                hidden = getattr(self, "surfaces_hidden", False)
                 result = {
                     "ok": True,
                     "id": surface_id,
-                    "outline_visible": self.outline_surface_id == surface_id,
-                    "outline_surface_id": self.outline_surface_id,
-                    "outline_persist": bool(self.outline_surface_id) and self.outline_persist,
+                    "color": surface.get("color"),
+                    "color_opacity": surface["color_opacity"],
+                    "rendered": (not hidden) and bool(surface.get("color")),
+                    "surfaces_hidden": hidden,
+                    "surface": surface,
                 }
+        elif method == "toggle_surfaces_hidden":
+            if "hidden" in params and params["hidden"] is not None:
+                self.surfaces_hidden = bool(params["hidden"])
+            else:
+                self.surfaces_hidden = not getattr(self, "surfaces_hidden", False)
+            if self.surfaces_hidden:
+                self.outline_surface_id = ""
+            result = {"ok": True, "surfaces_hidden": self.surfaces_hidden}
         elif method == "apply_impulse":
             object_id = str(params.get("object_id") or params.get("id") or "")
             self.impulses.append(dict(params))

@@ -170,8 +170,8 @@ def test_mark_surface_newest_wins_nearby(tmp_path: Path) -> None:
         daemon.stop()
 
 
-def test_show_surface_outline_persist(tmp_path: Path) -> None:
-    sock = str(tmp_path / "sticky.sock")
+def test_show_surface_outline_fade_after_s(tmp_path: Path) -> None:
+    sock = str(tmp_path / "fade.sock")
     daemon = MockDaemon(sock)
     daemon.start()
     tools.set_client(DaemonClient(socket_path=sock))
@@ -180,11 +180,52 @@ def test_show_surface_outline_persist(tmp_path: Path) -> None:
         shown = tools.show_surface_outline(marked["id"], persist=True)
         assert shown["ok"] is True
         assert shown["outline_visible"] is True
-        assert shown["outline_persist"] is True
-        assert tools.list_surfaces()["outline_persist"] is True
+        assert shown["fade_after_s"] == 30.0
+        custom = tools.show_surface_outline(marked["id"], fade_after_s=12.5)
+        assert custom["ok"] is True
+        assert custom["fade_after_s"] == 12.5
+        assert tools.list_surfaces()["outline_fade_after_s"] == 12.5
         hidden = tools.show_surface_outline(marked["id"], visible=False)
         assert hidden["outline_visible"] is False
-        assert hidden["outline_persist"] is False
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_set_surface_color_and_toggle_hidden(tmp_path: Path) -> None:
+    sock = str(tmp_path / "color.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    tools.set_client(DaemonClient(socket_path=sock))
+    try:
+        marked = tools.mark_surface("desk", hand="right")
+        sid = marked["id"]
+        colored = tools.set_surface_color(sid, color="#22C55E", opacity=0.4)
+        assert colored["ok"] is True
+        assert colored["color"] == "#22c55e"
+        assert colored["color_opacity"] == 0.4
+        assert colored["rendered"] is True
+
+        # Toggle hide-all ON (None toggles).
+        t1 = tools.toggle_surfaces_hidden()
+        assert t1["ok"] is True
+        assert t1["surfaces_hidden"] is True
+        assert tools.list_surfaces()["surfaces_hidden"] is True
+        assert tools.show_surface_outline(sid)["outline_visible"] is False
+
+        # Toggle hide-all OFF: surface & color preserved.
+        t2 = tools.toggle_surfaces_hidden()
+        assert t2["ok"] is True
+        assert t2["surfaces_hidden"] is False
+        listed = tools.list_surfaces()
+        assert listed["surfaces_hidden"] is False
+        assert listed["surfaces"][0]["color"] == "#22c55e"
+
+        # Clear persistent color.
+        cleared = tools.set_surface_color(sid, color=None)
+        assert cleared["ok"] is True
+        assert cleared["color"] is None
+        assert cleared["rendered"] is False
     finally:
         tools.set_client(None)
         daemon.stop()

@@ -4455,31 +4455,33 @@ static void test_surface_outline_persist() {
   // Default: fades away after a few seconds.
   for (int i = 0; i < 60; ++i) scene.tick(0.1f);
   CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  // Explicit show (including legacy persist=true) uses fade_after_s (default 30s)
+  // and still auto-fades rather than staying forever.
   sf::Json show = sf::Json::object();
   show.set("surface_id", sf::Json(id));
   show.set("persist", sf::Json(true));
   sf::Json shown = scene.show_surface_outline_for(show);
   CHECK(shown.at("ok").as_bool());
   CHECK(shown.at("outline_visible").as_bool());
-  CHECK(shown.at("outline_persist").as_bool());
-  for (int i = 0; i < 100; ++i) scene.tick(0.1f);
+  CHECK(std::fabs(shown.at("fade_after_s").as_number() - sf::kOutlineFadeExplicitDefaultS) < 1e-3);
+  for (int i = 0; i < 100; ++i) scene.tick(0.1f);  // 10s < 30s: still visible
   CHECK(scene.list_surfaces().at("outline_visible").as_bool());
-  CHECK(scene.list_surfaces().at("outline_persist").as_bool());
-  // Showing again without persist restores auto-fade.
-  sf::Json plain = sf::Json::object();
-  plain.set("surface_id", sf::Json(id));
-  sf::Json again = scene.show_surface_outline_for(plain);
-  CHECK(again.at("outline_visible").as_bool());
-  CHECK(!again.at("outline_persist").as_bool(true));
-  for (int i = 0; i < 60; ++i) scene.tick(0.1f);
+  for (int i = 0; i < 220; ++i) scene.tick(0.1f);  // 32s > 30s + 0.4s fade: auto-faded
   CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
-  // persist + visible=false hides.
+  // Custom short fade_after_s fades on schedule.
+  sf::Json custom = sf::Json::object();
+  custom.set("surface_id", sf::Json(id));
+  custom.set("fade_after_s", sf::Json(1.0));
+  sf::Json again = scene.show_surface_outline_for(custom);
+  CHECK(again.at("outline_visible").as_bool());
+  for (int i = 0; i < 20; ++i) scene.tick(0.1f);
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  // visible=false hides immediately.
   scene.show_surface_outline_for(show);
   sf::Json hide = sf::Json::object();
   hide.set("surface_id", sf::Json(id));
   hide.set("visible", sf::Json(false));
   CHECK(!scene.show_surface_outline_for(hide).at("outline_visible").as_bool(true));
-  CHECK(!scene.list_surfaces().at("outline_persist").as_bool(true));
   backend->shutdown();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
@@ -4499,6 +4501,40 @@ static const sf::Model3D* outline_piece(sf::Scene& scene, const std::string& suf
     if (m->id == suffix_id) return m;
   }
   return nullptr;
+}
+
+static void test_corner_slab_hit_matches_drawn_square() {
+  sf::Surface s;
+  s.center = {0.1f, 0.8f, -0.2f};
+  s.width_m = 0.8f;
+  s.depth_m = 0.5f;
+  s.yaw_rad = 0.6f;
+  sf::Vec3 handles[4];
+  sf::surface_corner_handle_centers(s, handles);
+  const sf::Vec3 down{0.f, -1.f, 0.f};
+  const float half_vis = sf::kCornerHandleSizeM * 0.5f;
+  const float half_hit = sf::kCornerHandleHitSizeM * 0.5f;
+  for (int i = 0; i < 4; ++i) {
+    // Each 4x4 cm corner square must sit strictly INSIDE the rectangle, flush with both edges.
+    const sf::Vec3 loc = sf::surface_local_xz(s, handles[i]);
+    CHECK(std::fabs(std::fabs(loc.x) + half_vis - s.width_m * 0.5f) < 1e-4f);
+    CHECK(std::fabs(std::fabs(loc.z) + half_vis - s.depth_m * 0.5f) < 1e-4f);
+    sf::Vec3 above = handles[i];
+    above.y += 0.4f;
+    CHECK(sf::pick_outline_handle(s, above, down, above) == i);
+    // Inside the drawn 4x4 cm square.
+    const sf::Vec3 in = sf::rotate_yaw({half_vis - 0.004f, 0.f, 0.f}, s.yaw_rad);
+    sf::Vec3 pin = above + in;
+    CHECK(sf::pick_outline_handle(s, pin, down, pin) == i);
+    // Outside the hit target: not a corner hit.
+    const sf::Vec3 out = sf::rotate_yaw({half_hit + 0.015f, 0.f, half_hit + 0.015f}, s.yaw_rad);
+    sf::Vec3 pout = above + out;
+    CHECK(sf::pick_outline_handle(s, pout, down, pout) != i);
+  }
+  // Center of the surface hits the translucent fill handle (kOutlineFill).
+  sf::Vec3 mid = s.center;
+  mid.y += 0.4f;
+  CHECK(sf::pick_outline_handle(s, mid, down, mid) == sf::kOutlineFill);
 }
 
 static void test_c3_outline_yaw_consistency() {
@@ -4551,30 +4587,19 @@ static void test_c3_outline_yaw_consistency() {
     const sf::Model3D* fill = outline_piece(scene, pre + "fill");
     const sf::Vec3 n = sf::quat_rotate(fill->rotation, {0.f, 0.f, -1.f});
     CHECK(n.y > 0.99f);
-    // Each bracket's outer corner is the surface corner: the two arm caps are
-    // kBracketLengthM from the corner along the edges, so their midpoint offset
-    // from the corner points inward. Check the elbow arc midpoint is near corner.
+    // One flat square slab per corner, centered exactly on the corner.
     sf::Vec3 corners[4];
     sf::surface_corners(s, corners);
     for (int i = 0; i < 4; ++i) {
-      const sf::Model3D* capx = outline_piece(scene, pre + "k" + std::to_string(i) + "cx");
-      const sf::Model3D* capz = outline_piece(scene, pre + "k" + std::to_string(i) + "cz");
-      CHECK(capx && capz);
-      if (!capx || !capz) continue;
-      const float dx = capx->position.x - corners[i].x, dz = capx->position.z - corners[i].z;
-      const float ex = capz->position.x - corners[i].x, ez = capz->position.z - corners[i].z;
-      CHECK(std::fabs(std::sqrt(dx * dx + dz * dz) - sf::kBracketLengthM) < 1e-3f);
-      CHECK(std::fabs(std::sqrt(ex * ex + ez * ez) - sf::kBracketLengthM) < 1e-3f);
-      // Caps are flat on the surface plane.
-      CHECK(std::fabs(capx->position.y - s.center.y) < 0.01f);
-    }
-    // Every piece uses the surface yaw: bracket X arm direction equals local X rotated by yaw.
-    const sf::Model3D* arm = outline_piece(scene, pre + "k0ax");
-    CHECK(arm);
-    if (arm) {
-      const sf::Vec3 ax = sf::quat_rotate(arm->rotation, {1.f, 0.f, 0.f});
-      const sf::Vec3 want = sf::rotate_yaw({1.f, 0.f, 0.f}, yaw);
-      CHECK(std::fabs(ax.x - want.x) < 1e-4f && std::fabs(ax.z - want.z) < 1e-4f);
+      const sf::Model3D* k = outline_piece(scene, pre + "k" + std::to_string(i));
+      CHECK(k);
+      CHECK(outline_piece(scene, pre + "k" + std::to_string(i) + "ax") == nullptr);
+      if (!k) continue;
+      CHECK(std::fabs(k->position.x - corners[i].x) < 1e-4f);
+      CHECK(std::fabs(k->position.z - corners[i].z) < 1e-4f);
+      CHECK(std::fabs(k->position.y - s.center.y) < 0.01f);
+      CHECK(std::fabs(k->scale.x - sf::kCornerHandleSizeM) < 1e-5f);
+      CHECK(std::fabs(k->scale.z - sf::kCornerHandleSizeM) < 1e-5f);
     }
   } else {
     // Legacy fallback: edge pieces align with the corner-derived edge midpoints.
@@ -4683,10 +4708,14 @@ static void test_resting_latch_jitter_no_churn() {
   for (int i = 0; i < 10; ++i) sf::resting_update(&st, h, hmd, 0.2f, &should);
   CHECK(st.fired);
   h.valid = false;
-  for (int i = 0; i < 4; ++i) sf::resting_update(&st, h, hmd, 0.1f, &should);
-  CHECK(st.fired);  // 0.4 s dropout keeps the latch
-  for (int i = 0; i < 3; ++i) sf::resting_update(&st, h, hmd, 0.1f, &should);
-  CHECK(!st.fired);  // > 0.5 s lost re-arms
+  for (int i = 0; i < 30; ++i) sf::resting_update(&st, h, hmd, 0.1f, &should);
+  CHECK(st.fired);  // a 3 s dropout keeps the latch
+  h.valid = true;
+  for (int i = 0; i < 20; ++i) {
+    sf::resting_update(&st, h, hmd, 0.1f, &should);
+    CHECK(!should);  // back in the same spot: no re-fire
+  }
+  CHECK(st.fired);
 
   backend->shutdown();
   std::error_code ec;
@@ -4772,7 +4801,7 @@ static void test_persisted_outline_grab_trigger_and_grip() {
     const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
     c3_show(scene, sid);
     sf::Json listed = scene.list_surfaces();
-    CHECK(listed.at("outline_persist").as_bool());
+    CHECK(listed.at("outline_visible").as_bool());
     sf::Surface s;
     s.center = {0.f, 0.835f, -0.6f};
     s.width_m = 0.8f;
@@ -4830,7 +4859,7 @@ static void test_persisted_outline_grab_trigger_and_grip() {
     CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - (cur.center.x + 0.15f)) < 1e-3);
     CHECK(std::fabs(listed.at("surfaces").items()[0].at("width_m").as_number() - cur.width_m) < 1e-3);
     CHECK(listed.at("outline_visible").as_bool());
-    CHECK(listed.at("outline_persist").as_bool());
+    CHECK(listed.at("outline_fade_after_s").as_number() >= sf::kOutlineFadeExplicitDefaultS - 1e-3);
     backend->shutdown();
     std::error_code ec;
     std::filesystem::remove_all(cfg, ec);
@@ -4964,6 +4993,248 @@ static void test_outline_handoff_despawns_previous() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static void test_fill_grab_moves_and_rotates() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-fill-rot-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.5)["id"].as_string();
+  c3_show(scene, sid);
+
+  // Aim at the center fill with a slanted forward direction so yaw is well-defined.
+  sf::ControllerSample hand = resting_hand("right", {0.0f, 1.2f, -0.1f});
+  hand.origin = {0.0f, 1.2f, -0.1f};
+  hand.direction = sf::normalize({0.0f, -0.8f, -0.6f});
+  hand.grip_value = 0.9f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+
+  // Move right by +0.2m and rotate hand yaw by +0.5 rad.
+  const float delta_yaw = 0.5f;
+  hand.origin = {0.2f, 1.2f, -0.1f};
+  hand.direction = sf::rotate_yaw(sf::normalize({0.0f, -0.8f, -0.6f}), delta_yaw);
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+
+  sf::Json listed = scene.list_surfaces();
+  const sf::Json& s0 = listed.at("surfaces").items()[0];
+  CHECK(std::fabs(s0.at("yaw_rad").as_number() - delta_yaw) < 0.02);
+  CHECK(s0.at("x").as_number() > 0.1);
+
+  // Release and verify yaw persisted to surfaces.json.
+  hand.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+
+  sf::SurfaceRegistry reloaded;
+  CHECK(reloaded.load(cfg + "/surfaces.json"));
+  CHECK(reloaded.surfaces().size() == 1);
+  CHECK(std::fabs(reloaded.surfaces()[0].yaw_rad - delta_yaw) < 0.02);
+
+  // Also verify grab bars have no round cylinder end-caps when C3 is active.
+  for (const auto* m : outline_pieces(scene)) {
+    CHECK(m->source != "unit_cylinder");
+  }
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_dashboard_open_overlay_mouse_grab() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-dash-grab-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::mock_set_dashboard_visible(backend.get(), true);
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+  c3_show(scene, sid);
+
+  // Controller has NO trigger/grip (dashboard owns input), only pose + overlay mouse click.
+  sf::ControllerSample hand = resting_hand("right", {0.0f, 1.2f, -0.35f});
+  hand.origin = {0.0f, 1.2f, -0.35f};  // directly over near bar (z = -0.6 + 0.25 = -0.35)
+  hand.direction = {0.f, -1.f, 0.f};
+  hand.trigger_value = 0.f;
+  hand.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);  // spawns & shows steam.frame.mcp.surface.input
+
+  sf::OverlayMouseEvent down;
+  down.down = true;
+  down.role = "right";
+  CHECK(sf::mock_push_overlay_mouse(backend.get(), "steam.frame.mcp.surface.input", down));
+  scene.tick(0.016f);
+
+  hand.origin.x += 0.25f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+
+  sf::Json listed = scene.list_surfaces();
+  CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - 0.25) < 1e-3);
+
+  sf::OverlayMouseEvent up;
+  up.up = true;
+  up.role = "right";
+  CHECK(sf::mock_push_overlay_mouse(backend.get(), "steam.frame.mcp.surface.input", up));
+  scene.tick(0.016f);
+
+  // Moving after mouse up must not drag the surface further.
+  hand.origin.x += 0.30f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  listed = scene.list_surfaces();
+  CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - 0.25) < 1e-3);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_persistent_color_view_only_and_hover_timer() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-color-vo-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+
+  // Color the surface persistently.
+  sf::Json col = sf::Json::object();
+  col.set("surface_id", sf::Json(sid));
+  col.set("color", sf::Json("#22C55E"));
+  col.set("opacity", sf::Json(0.35));
+  sf::Json cres = scene.set_surface_color(col);
+  CHECK(cres.at("ok").as_bool());
+  CHECK(cres.at("color").as_string() == "#22c55e");
+  CHECK(cres.at("rendered").as_bool());
+
+  // Invalid color rejected.
+  sf::Json bad = sf::Json::object();
+  bad.set("surface_id", sf::Json(sid));
+  bad.set("color", sf::Json("not-a-color"));
+  CHECK(!scene.set_surface_color(bad).at("ok").as_bool(true));
+
+  // Show outline with 1.0s fade, hover resets timer so it doesn't fade while hovered.
+  sf::Json show = sf::Json::object();
+  show.set("surface_id", sf::Json(sid));
+  show.set("fade_after_s", sf::Json(1.0));
+  scene.show_surface_outline_for(show);
+  sf::ControllerSample hover_hand = resting_hand("right", {0.0f, 1.2f, -0.6f});
+  hover_hand.origin = {0.0f, 1.2f, -0.6f};
+  hover_hand.direction = {0.f, -1.f, 0.f};
+  sf::mock_set_controllers(backend.get(), {hover_hand});
+  for (int i = 0; i < 20; ++i) scene.tick(0.1f);  // 2.0s while hovering fill
+  CHECK(scene.list_surfaces().at("outline_visible").as_bool());
+
+  // Point away: outline auto-fades, but persistent color stays rendered.
+  hover_hand.direction = {0.f, 1.f, 0.f};
+  sf::mock_set_controllers(backend.get(), {hover_hand});
+  for (int i = 0; i < 20; ++i) scene.tick(0.1f);
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  auto has_color_model = [&](sf::Scene& sc) {
+    for (const auto& m : sc.scenegraph().models()) {
+      if (m.id == "__sf_scolor_" + sid) return true;
+    }
+    return false;
+  };
+  CHECK(has_color_model(scene));
+
+  // View-only check: colored surface WITHOUT outline showing MUST NOT be grabbable!
+  hover_hand.origin = {0.0f, 1.2f, -0.6f};
+  hover_hand.direction = {0.f, -1.f, 0.f};
+  hover_hand.trigger_value = 1.f;
+  sf::mock_set_controllers(backend.get(), {hover_hand});
+  scene.tick(0.016f);
+  hover_hand.origin.x += 0.4f;
+  sf::mock_set_controllers(backend.get(), {hover_hand});
+  scene.tick(0.016f);
+  CHECK(std::fabs(scene.list_surfaces().at("surfaces").items()[0].at("x").as_number()) < 1e-4);
+
+  // Persists across daemon restart.
+  {
+    sf::Scene restarted(backend.get());
+    CHECK(has_color_model(restarted));
+    CHECK(restarted.list_surfaces().at("surfaces").items()[0].at("color").as_string() == "#22c55e");
+  }
+
+  // Clearing color removes the persistent color model.
+  sf::Json clr = sf::Json::object();
+  clr.set("surface_id", sf::Json(sid));
+  clr.set("color", sf::Json(nullptr));
+  CHECK(scene.set_surface_color(clr).at("ok").as_bool());
+  CHECK(!has_color_model(scene));
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_toggle_surfaces_hidden_inert() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-hide-all-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+  sf::Json col = sf::Json::object();
+  col.set("surface_id", sf::Json(sid));
+  col.set("color", sf::Json("#38bdf8"));
+  scene.set_surface_color(col);
+  c3_show(scene, sid);
+  CHECK(scene.list_surfaces().at("outline_visible").as_bool());
+
+  auto has_color_model = [&]() {
+    for (const auto& m : scene.scenegraph().models()) {
+      if (m.id == "__sf_scolor_" + sid) return true;
+    }
+    return false;
+  };
+  CHECK(has_color_model());
+
+  // Toggle hide all ON (no arg toggles false -> true).
+  sf::Json t1 = scene.toggle_surfaces_hidden(sf::Json::object());
+  CHECK(t1.at("ok").as_bool());
+  CHECK(t1.at("surfaces_hidden").as_bool());
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  CHECK(outline_pieces(scene).empty());
+  CHECK(!has_color_model());
+
+  // show_surface_outline does not pop up while hidden.
+  sf::Json show = sf::Json::object();
+  show.set("surface_id", sf::Json(sid));
+  CHECK(!scene.show_surface_outline_for(show).at("outline_visible").as_bool(true));
+
+  // Handles are completely inert while hidden (no grab/move).
+  sf::ControllerSample hand = resting_hand("right", {0.0f, 1.2f, -0.6f});
+  hand.origin = {0.0f, 1.2f, -0.6f};
+  hand.direction = {0.f, -1.f, 0.f};
+  hand.trigger_value = 1.f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  hand.origin.x += 0.3f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  CHECK(std::fabs(scene.list_surfaces().at("surfaces").items()[0].at("x").as_number()) < 1e-4);
+
+  // Toggle hide all OFF: persistent color returns, surface intact.
+  sf::Json t2 = scene.toggle_surfaces_hidden(sf::Json::object());
+  CHECK(t2.at("ok").as_bool());
+  CHECK(!t2.at("surfaces_hidden").as_bool(true));
+  CHECK(has_color_model());
+  CHECK(scene.list_surfaces().at("surfaces").items().size() == 1);
+  CHECK(scene.list_surfaces().at("surfaces").items()[0].at("color").as_string() == "#38bdf8");
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -5006,9 +5277,14 @@ int main() {
   test_outline_grip_grab_and_bar_move();
   test_resting_latch_jitter_no_churn();
   test_resting_replacement_suppressed_during_drag();
+  test_corner_slab_hit_matches_drawn_square();
   test_persisted_outline_grab_trigger_and_grip();
   test_opacity_node_wraps_translucent_model();
   test_outline_handoff_despawns_previous();
+  test_fill_grab_moves_and_rotates();
+  test_dashboard_open_overlay_mouse_grab();
+  test_persistent_color_view_only_and_hover_timer();
+  test_toggle_surfaces_hidden_inert();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();
   test_physics_poke_and_grab();

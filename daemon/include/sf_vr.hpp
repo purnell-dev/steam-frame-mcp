@@ -202,6 +202,13 @@ struct ToastResult {
   std::string error;
 };
 
+struct OverlayMouseEvent {
+  bool down = false;
+  bool up = false;
+  bool focus_leave = false;
+  std::string role;  // "left", "right", or "" if unspecified
+};
+
 class VrBackend {
  public:
   virtual ~VrBackend() = default;
@@ -271,6 +278,19 @@ class VrBackend {
 
   // IVROverlay::IsDashboardVisible. Mock defaults to false.
   virtual bool dashboard_visible() { return false; }
+
+  // Enable/disable OpenVR laser-mouse input on an overlay (dashboard-open interaction).
+  virtual bool set_overlay_interactive(const std::string& key, bool interactive) {
+    (void)key;
+    (void)interactive;
+    return false;
+  }
+
+  // Drain pending VREvent_MouseButtonDown/Up/FocusLeave events for an overlay.
+  virtual std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) {
+    (void)key;
+    return {};
+  }
 };
 
 // Test hook for the mock backend (no-op / false on the OpenVR backend).
@@ -283,6 +303,8 @@ std::unique_ptr<VrBackend> make_openvr_backend();
 bool mock_set_controllers(VrBackend* backend, const std::vector<ControllerSample>& controllers);
 bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
 bool mock_set_dashboard_visible(VrBackend* backend, bool visible);
+bool mock_push_overlay_mouse(VrBackend* backend, const std::string& key,
+                             const OverlayMouseEvent& ev);
 int mock_haptic_count(VrBackend* backend);
 std::string mock_haptic_role(VrBackend* backend);
 unsigned short mock_haptic_duration_us(VrBackend* backend);
