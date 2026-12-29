@@ -85,7 +85,10 @@ constexpr uint32_t kOverlayFlagSortWithNonSceneOverlays = 1u << 14;
 constexpr uint32_t kOverlayFlagVisibleInDashboard = 1u << 15;
 constexpr uint32_t kOverlayFlagHideLaserIntersection = 1u << 19;
 constexpr uint32_t kOverlayFlagIsPremultiplied = 1u << 21;
+constexpr uint32_t kOverlayFlagMultiCursor = 1u << 28;
 constexpr uint32_t kOverlayFlagNoBackside = 1u << 29;
+// VREvent_FocusLeave (older headers) / VREvent_MouseLeave (newer headers) == 304.
+constexpr uint32_t kVrEventMouseLeave = 304u;
 // Steam Frame compositor bits reported by `vrcmd --overlays` on system.pointer
 // (flags=0x300200000 is_premult, no_depth_test, no_depth_write). Public OpenVR
 // 2.18 VROverlayFlags is a 32-bit enum; these bits are applied when the runtime
