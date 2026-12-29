@@ -13,6 +13,7 @@ EXPECTED_TOOLS = {
     "health_check",
     "get_battery_status",
     "performance_mode",
+    "toggle_arcturus_vision",
     "get_spatial_state",
     "list_windows",
     "launch_floating_app",

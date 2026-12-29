@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from steam_frame_mcp.arcturus import toggle_arcturus_vision as toggle_arcturus_vision_impl
 from steam_frame_mcp.audio import control_volume as control_audio_volume
 from steam_frame_mcp.battery import get_battery_status as get_battery_status_impl
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
@@ -392,6 +393,11 @@ def health_check() -> dict[str, Any]:
 def get_battery_status() -> dict[str, Any]:
     """Read headset and peripheral battery status from Linux sysfs. Read-only."""
     return get_battery_status_impl()
+
+
+def toggle_arcturus_vision(enabled: bool | None = None) -> dict[str, Any]:
+    """Turn Arcturus Vision night vision on/off (None toggles). Off is color passthrough."""
+    return toggle_arcturus_vision_impl(enabled)
 
 
 def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
