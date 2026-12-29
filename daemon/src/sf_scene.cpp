@@ -1903,7 +1903,8 @@ void subtract_rect(const LocalRect& r, const LocalRect& h, std::vector<LocalRect
 
 }  // namespace
 
-// Laser targets on the input overlay: corner squares, grab bars, and the fill.
+// Laser targets on the input overlay: the surface plus the bar hit margin, which
+// already contains the corner squares, the grab bars, and the fill.
 // The margin around the surface is see-through, and so is the footprint of any
 // grabbable model resting over the surface, so the SteamVR laser reaches it.
 void Scene::sync_surface_input_mask(const Surface& surface) {
@@ -1912,22 +1913,6 @@ void Scene::sync_surface_input_mask(const Surface& surface) {
   const float d = surface.depth_m + 0.16f;
   const float hx = surface.width_m * 0.5f;
   const float hz = surface.depth_m * 0.5f;
-
-  std::vector<LocalRect> handles;
-  Vec3 corners[4];
-  surface_corner_handle_centers(surface, corners);
-  const float ch = kCornerHandleHitSizeM * 0.5f;
-  for (int i = 0; i < 4; ++i) {
-    const Vec3 l = rotate_yaw(corners[i] - surface.center, -surface.yaw_rad);
-    handles.push_back({l.x - ch, l.z - ch, l.x + ch, l.z + ch});
-  }
-  Vec3 bars[2];
-  surface_bar_centers(surface, bars);
-  const float bl = surface_bar_length(surface) * 0.5f;
-  for (int b = 0; b < 2; ++b) {
-    const Vec3 l = rotate_yaw(bars[b] - surface.center, -surface.yaw_rad);
-    handles.push_back({l.x - bl, l.z - kBarHitRadiusM, l.x + bl, l.z + kBarHitRadiusM});
-  }
 
   std::vector<LocalRect> holes;
   for (const auto& model : scenegraph_.models()) {
@@ -1954,7 +1939,6 @@ void Scene::sync_surface_input_mask(const Surface& surface) {
 
   std::vector<LocalRect> pieces = {{-(hx + kBarHitRadiusM), -(hz + kBarHitRadiusM),
                                     hx + kBarHitRadiusM, hz + kBarHitRadiusM}};
-  pieces.insert(pieces.end(), handles.begin(), handles.end());
   for (const auto& hole : holes) {
     std::vector<LocalRect> next;
     for (const auto& r : pieces) subtract_rect(r, hole, &next);
@@ -1993,9 +1977,9 @@ namespace {
 constexpr float kBeamMissLengthM = 0.5f;  // SteamVR dashboard laserLength default
 constexpr float kBeamThicknessM = 0.003f;
 
-// Where the controller ray meets the horizontal plane at y, or the controller
-// itself projected onto that plane when the ray misses it.
-Vec3 beam_plane_point(const ControllerSample& c, float y) {
+// Where the controller ray meets the surface plane, or the controller itself
+// projected onto that plane when the ray misses it.
+Vec3 outline_plane_point(const ControllerSample& c, float y) {
   Vec3 plane;
   if (!ray_hit_plane_y(c.origin, c.direction, y, &plane)) {
     plane = c.origin;
@@ -2048,31 +2032,10 @@ void Scene::tick_laser_beam(const std::vector<ControllerSample>& controllers) {
     } else if (outline_.dragging && outline_.drag_hand == role) {
       holding = true;
       const Surface* s = surfaces_.find(outline_.surface_id);
-      if (s) to = beam_plane_point(*hand, s->center.y);
+      if (s) to = outline_plane_point(*hand, s->center.y);
     } else {
-      float best_t = 1e9f;
-      float t = 0.f;
-      if (cursor_visible_ && cursor_alpha_ > 0.01f &&
-          ray_hits_mcp_cursor(from, hand->direction, hmd, &t)) {
-        best_t = t;
-      }
-      for (const auto& model : scenegraph_.models()) {
-        if (model.helper || model.frozen) continue;
-        if (ray_hits_model_bounds(from, hand->direction, model_ray_bounds(model), &t) &&
-            t < best_t) {
-          best_t = t;
-        }
-      }
-      if (!surfaces_hidden_ && outline_.visible && !outline_.surface_id.empty()) {
-        const Surface* s = surfaces_.find(outline_.surface_id);
-        Vec3 plane;
-        if (s && pick_outline_handle(*s, from, hand->direction, from) >= 0 &&
-            ray_hit_plane_y(from, hand->direction, s->center.y, &plane)) {
-          const float tp = dot(plane - from, dir);
-          if (tp < best_t) best_t = tp;
-        }
-      }
-      if (best_t < 1e8f) to = from + dir * best_t;
+      const LaserHit hit = nearest_laser_hit(*hand, hmd, true, true, true, false, nullptr, false);
+      if (hit.kind != LaserHitKind::None) to = from + dir * hit.t;
     }
     const float len = length(to - from);
     if (len < 0.01f) to = from + dir * 0.01f;
@@ -2699,21 +2662,6 @@ void Scene::poll_playspace_reset() {
   }
 }
 
-namespace {
-
-// Where the controller ray meets the surface plane, or the controller itself
-// projected onto that plane when the ray misses it.
-Vec3 outline_plane_point(const ControllerSample& c, float y) {
-  Vec3 plane;
-  if (!ray_hit_plane_y(c.origin, c.direction, y, &plane)) {
-    plane = c.origin;
-    plane.y = y;
-  }
-  return plane;
-}
-
-}  // namespace
-
 void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controllers) {
   if (surfaces_hidden_) {
     hide_surface_outline();
@@ -2868,14 +2816,6 @@ bool Scene::hand_is_ray_dragging(const std::string& role) const {
   return ray_drags_[slot].active() && ray_drags_[slot].hand == role;
 }
 
-bool Scene::outline_drag_owns_hand(const std::string& role) const {
-  return outline_.dragging && outline_.drag_hand == role;
-}
-
-bool Scene::dashboard_mouse_mode() const {
-  return backend_ && backend_->dashboard_visible();
-}
-
 // SteamVR laser-mouse click on the surface input overlay, attributed to this hand.
 // The event names the controller; when it does not, the hit UV picks the hand
 // whose ray meets the surface plane closest to that point.
@@ -2894,7 +2834,7 @@ bool Scene::hand_mouse_pressed(const ControllerSample& c,
   float best_d = 1e9f;
   for (const auto& o : controllers) {
     if (!o.connected || !o.pose.valid) continue;
-    const Vec3 p = beam_plane_point(o, surface_input_center_.y);
+    const Vec3 p = outline_plane_point(o, surface_input_center_.y);
     const float d = std::sqrt((p.x - hit.x) * (p.x - hit.x) + (p.z - hit.z) * (p.z - hit.z));
     if (d < best_d) {
       best_d = d;
@@ -2908,7 +2848,7 @@ bool Scene::hand_mouse_pressed(const ControllerSample& c,
 // the overlay laser click while it is visible (SteamVR withholds trigger there).
 bool Scene::hand_outline_pressed(const ControllerSample& c,
                                  const std::vector<ControllerSample>& controllers) const {
-  if (dashboard_mouse_mode()) return hand_mouse_pressed(c, controllers);
+  if ((backend_ && backend_->dashboard_visible())) return hand_mouse_pressed(c, controllers);
   return c.trigger_value >= 0.5f || grip_gesture_held(c.role);
 }
 
@@ -2927,6 +2867,74 @@ void Scene::poll_surface_input_mouse() {
       surface_mouse_has_uv_ = false;
     }
   }
+}
+
+// Nearest hit along the tip ray. A hand within reach of a physics body is
+// touching it, so that contact sits at distance 0 and wins; the proximity grab
+// in tick_physics then owns the press. An outline part touched directly (ray
+// misses its plane) is likewise at distance 0.
+Scene::LaserHit Scene::nearest_laser_hit(const ControllerSample& c, const PoseSample& hmd,
+                                        bool want_cursor, bool want_models, bool want_outline,
+                                        bool direct_reach,
+                                        const std::vector<std::string>* taken_models,
+                                        bool taken_cursor) {
+  LaserHit best;
+  if (direct_reach && hand_in_direct_physics_model_reach(c)) {
+    best.kind = LaserHitKind::Direct;
+    best.t = 0.f;
+  }
+  const auto closer = [&best](float t) { return t < best.t; };
+  if (want_cursor && !taken_cursor && cursor_visible_ && cursor_alpha_ > 0.01f) {
+    float t = 0.f;
+    if (ray_hits_mcp_cursor(c.origin, c.direction, hmd, &t) && closer(t)) {
+      best = LaserHit{};
+      best.kind = LaserHitKind::Cursor;
+      best.t = t;
+      best.pos = current_cursor_pos();
+    }
+  }
+  if (want_models) {
+    for (const auto& model : scenegraph_.models()) {
+      if (model.helper || model.frozen) continue;
+      if (taken_models) {
+        if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
+        if (std::find(taken_models->begin(), taken_models->end(), model.id) !=
+            taken_models->end()) {
+          continue;
+        }
+      }
+      float t = 0.f;
+      const ModelRayBounds b = model_ray_bounds(model);
+      if (!ray_hits_model_bounds(c.origin, c.direction, b, &t) || !closer(t)) continue;
+      best = LaserHit{};
+      best.kind = LaserHitKind::Model;
+      best.t = t;
+      best.model_id = model.id;
+      best.pos = b.position;
+    }
+  }
+  if (want_outline && !surfaces_hidden_ && outline_.visible && !outline_.surface_id.empty() &&
+      !outline_.dragging) {
+    Surface* surface = surfaces_.find(outline_.surface_id);
+    if (surface) {
+      const int hit = pick_outline_handle(*surface, c.origin, c.direction, c.origin);
+      if (hit >= 0) {
+        Vec3 plane;
+        const float t =
+            ray_hit_plane_y(c.origin, c.direction, surface->center.y, &plane)
+                ? dot(plane - c.origin, normalize(c.direction))
+                : 0.f;
+        if (closer(t)) {
+          best = LaserHit{};
+          best.kind = LaserHitKind::Outline;
+          best.outline = hit;
+          best.surface = surface;
+          best.t = t;
+        }
+      }
+    }
+  }
+  return best;
 }
 
 void Scene::begin_outline_drag(Surface* surface, const ControllerSample& c, int hit) {
@@ -3132,7 +3140,7 @@ void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
     const bool holding = hand && hand->connected && hand->pose.valid &&
                          (drag.input == RayDragState::Input::Mouse
                               ? hand_mouse_pressed(*hand, controllers)
-                              : (!dashboard_mouse_mode() && ray_drag_input_held(*hand, drag.input)));
+                              : (!(backend_ && backend_->dashboard_visible()) && ray_drag_input_held(*hand, drag.input)));
     if (!holding) {
       release_ray_drag(&drag, &pose_changed);
       continue;
@@ -3144,82 +3152,28 @@ void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
 
   for (const auto& c : controllers) {
     if (!c.connected || !c.pose.valid) continue;
-    const bool mouse_mode = dashboard_mouse_mode();
+    const bool mouse_mode = (backend_ && backend_->dashboard_visible());
     const bool mouse_down = mouse_mode && hand_mouse_pressed(c, controllers);
     const bool trigger_down = !mouse_mode && c.trigger_value >= kRayGrabTrigger;
     const bool grip_down = !mouse_mode && grip_gesture_held(c.role);
     if (!trigger_down && !grip_down && !mouse_down) continue;
     const int slot = ray_drag_slot(c.role);
     if (ray_drags_[slot].active()) continue;
-    if (outline_drag_owns_hand(c.role)) continue;
+    if ((outline_.dragging && outline_.drag_hand == c.role)) continue;
 
-    // Outline candidate: the handle/fill under this ray, at its plane distance.
-    // A hand close to a physics body keeps direct (proximity) grabbing, as before.
-    int outline_hit = -1;
-    float outline_t = 1e9f;
-    Surface* outline_surface = nullptr;
-    const bool direct_reach = !mouse_mode && hand_in_direct_physics_model_reach(c);
-    if (!surfaces_hidden_ && outline_.visible && !outline_.surface_id.empty() &&
-        !outline_.dragging && !direct_reach) {
-      outline_surface = surfaces_.find(outline_.surface_id);
-      if (outline_surface) {
-        outline_hit = pick_outline_handle(*outline_surface, c.origin, c.direction, c.origin);
-        if (outline_hit >= 0) {
-          const Vec3 dir = normalize(c.direction);
-          Vec3 plane;
-          outline_t = ray_hit_plane_y(c.origin, c.direction, outline_surface->center.y, &plane)
-                          ? dot(plane - c.origin, dir)
-                          : 0.f;  // direct touch
-        }
-      }
-    }
-
-    RayDragState::Target best_kind = RayDragState::Target::None;
-    std::string best_id;
-    float best_t = 1e9f;
-    Vec3 best_pos{};
-
-    if ((trigger_down || mouse_down) && cursor_visible_ && cursor_alpha_ > 0.01f &&
-        !occupying_cursor) {
-      float t = 0.f;
-      if (ray_hits_mcp_cursor(c.origin, c.direction, hmd, &t) && t < best_t) {
-        best_kind = RayDragState::Target::Cursor;
-        best_t = t;
-        best_pos = current_cursor_pos();
-        best_id.clear();
-      }
-    }
-
-    const bool skip_model_rays = direct_reach;
-    if (!skip_model_rays) {
-      for (const auto& model : scenegraph_.models()) {
-        if (model.helper || model.frozen) continue;
-        if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
-        bool taken = false;
-        for (const auto& id : occupying_models) {
-          if (id == model.id) {
-            taken = true;
-            break;
-          }
-        }
-        if (taken) continue;
-        float t = 0.f;
-        if (!ray_hits_model_bounds(c.origin, c.direction, model_ray_bounds(model), &t)) continue;
-        if (t >= best_t) continue;
-        best_kind = RayDragState::Target::Model;
-        best_t = t;
-        best_id = model.id;
-        best_pos = model_ray_bounds(model).position;
-      }
-    }
-
-    // Nearest hit wins. The outline (handles, then fill) only takes the press when
-    // nothing grabbable is closer along the ray.
-    if (outline_hit >= 0 && (best_kind == RayDragState::Target::None || outline_t < best_t)) {
-      begin_outline_drag(outline_surface, c, outline_hit);
+    // One decision: the nearest hit along the ray takes the press.
+    const bool direct_reach = !mouse_mode;  // dashboard hidden
+    const LaserHit hit = nearest_laser_hit(c, hmd, trigger_down || mouse_down, true, true,
+                                           direct_reach, &occupying_models, occupying_cursor);
+    if (hit.kind == LaserHitKind::Outline) {
+      begin_outline_drag(hit.surface, c, hit.outline);
       continue;
     }
-    if (best_kind == RayDragState::Target::None) continue;
+    if (hit.kind != LaserHitKind::Cursor && hit.kind != LaserHitKind::Model) continue;
+    const RayDragState::Target best_kind =
+        hit.kind == LaserHitKind::Cursor ? RayDragState::Target::Cursor : RayDragState::Target::Model;
+    const std::string& best_id = hit.model_id;
+    const Vec3& best_pos = hit.pos;
     const Vec3 dir = normalize(c.direction);
     float distance = dot(best_pos - c.origin, dir);
     if (distance < kRayDragMinDistanceM) distance = kRayDragMinDistanceM;
@@ -3433,7 +3387,7 @@ void Scene::tick_anchored_models(float dt, const PoseSample& hmd,
           break;
         }
       }
-      if (already || outline_drag_owns_hand(c.role) || hand_is_ray_dragging(c.role)) continue;
+      if (already || (outline_.dragging && outline_.drag_hand == c.role) || hand_is_ray_dragging(c.role)) continue;
       ControllerKinematic k;
       k.connected = true;
       k.role = c.role;

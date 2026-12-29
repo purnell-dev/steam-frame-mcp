@@ -159,13 +159,26 @@ class Scene {
   void ensure_cursor_for_bubbles(const PoseSample& hmd);
   bool cursor_is_ray_held() const;
   bool hand_is_ray_dragging(const std::string& role) const;
-  bool outline_drag_owns_hand(const std::string& role) const;
   void poll_surface_input_mouse();
-  bool dashboard_mouse_mode() const;
   bool hand_mouse_pressed(const ControllerSample& c,
                           const std::vector<ControllerSample>& controllers) const;
   bool hand_outline_pressed(const ControllerSample& c,
                             const std::vector<ControllerSample>& controllers) const;
+  // Nearest thing along the controller tip ray among the outline (handles, bars,
+  // fill), the cursor, and grabbable models. Shared by grab arbitration and the beam.
+  enum class LaserHitKind { None, Outline, Cursor, Model, Direct };
+  struct LaserHit {
+    LaserHitKind kind = LaserHitKind::None;
+    int outline = -1;
+    Surface* surface = nullptr;
+    std::string model_id;
+    float t = 1e9f;
+    Vec3 pos{};
+  };
+  LaserHit nearest_laser_hit(const ControllerSample& c, const PoseSample& hmd, bool want_cursor,
+                             bool want_models, bool want_outline, bool direct_reach,
+                             const std::vector<std::string>* taken_models,
+                             bool taken_cursor);
   void begin_outline_drag(Surface* surface, const ControllerSample& c, int hit);
   void sync_surface_input_mask(const Surface& surface);
   void tick_laser_beam(const std::vector<ControllerSample>& controllers);
