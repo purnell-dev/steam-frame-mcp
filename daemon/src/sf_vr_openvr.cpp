@@ -636,6 +636,28 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_intersection_mask(const std::string& key,
+                                     const std::vector<OverlayMaskRect>& rects) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    const vr::VROverlayHandle_t handle = lookup_overlay_handle(key);
+    if (handle == vr::k_ulOverlayHandleInvalid || !vr::VROverlay()) return false;
+    std::vector<vr::VROverlayIntersectionMaskPrimitive_t> prims;
+    prims.reserve(rects.size());
+    for (const auto& r : rects) {
+      vr::VROverlayIntersectionMaskPrimitive_t p{};
+      p.m_nPrimitiveType = vr::OverlayIntersectionPrimitiveType_Rectangle;
+      p.m_Primitive.m_Rectangle.m_flTopLeftX = r.x;
+      p.m_Primitive.m_Rectangle.m_flTopLeftY = r.y;
+      p.m_Primitive.m_Rectangle.m_flWidth = r.w;
+      p.m_Primitive.m_Rectangle.m_flHeight = r.h;
+      prims.push_back(p);
+    }
+    // Zero primitives clears the mask, making the whole overlay hittable again.
+    return vr::VROverlay()->SetOverlayIntersectionMask(
+               handle, prims.empty() ? nullptr : prims.data(),
+               static_cast<uint32_t>(prims.size())) == vr::VROverlayError_None;
+  }
+
   std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<OverlayMouseEvent> out;
@@ -649,6 +671,12 @@ class OpenVrBackend : public VrBackend {
             vr::VRSystem()->GetControllerRoleForTrackedDeviceIndex(ev.trackedDeviceIndex);
         if (role == vr::TrackedControllerRole_LeftHand) m.role = "left";
         else if (role == vr::TrackedControllerRole_RightHand) m.role = "right";
+      }
+      if (ev.eventType == vr::VREvent_MouseButtonDown ||
+          ev.eventType == vr::VREvent_MouseButtonUp) {
+        m.has_uv = true;
+        m.u = ev.data.mouse.x;
+        m.v = ev.data.mouse.y;
       }
       if (ev.eventType == vr::VREvent_MouseButtonDown) {
         m.down = true;

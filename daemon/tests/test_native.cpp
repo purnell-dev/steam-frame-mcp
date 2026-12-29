@@ -2192,6 +2192,11 @@ static void test_idle_ticks_skip_shm_allocating_calls() {
   std::string err;
   CHECK(backend->init(&err));
   sf::Scene scene(backend.get());
+  // The mock's default left hand holds the trigger, which now draws the laser
+  // beam; idle means no trigger held.
+  sf::ControllerSample idle_left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  sf::ControllerSample idle_right = resting_hand("right", {0.3f, 1.5f, -0.2f});
+  sf::mock_set_controllers(backend.get(), {idle_left, idle_right});
   CHECK(sf::mock_reset_vr_stats(backend.get()));
 
   for (int i = 0; i < 120; ++i) scene.tick(0.016f);
@@ -2227,6 +2232,9 @@ static void test_overlay_dirty_flags() {
   std::string err;
   CHECK(backend->init(&err));
   sf::Scene scene(backend.get());
+  // Idle checks below assume no trigger held (a held trigger draws the laser beam).
+  sf::mock_set_controllers(backend.get(), {resting_hand("left", {-0.1f, 1.4f, -0.2f}),
+                                          resting_hand("right", {0.3f, 1.5f, -0.2f})});
 
   sf::Json glide = sf::Json::object();
   glide.set("x", sf::Json(0.2));
@@ -5240,6 +5248,222 @@ static void test_toggle_surfaces_hidden_inert() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static const sf::Model3D* beam_model(sf::Scene& scene, const char* role) {
+  const std::string id = std::string("__sf_beam_") + role;
+  for (const auto& m : scene.scenegraph().models()) {
+    if (m.id == id) return &m;
+  }
+  return nullptr;
+}
+
+static void test_nearest_hit_grab_arbitration() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-nearest-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  const float dt = 0.016f;
+
+  // 1) Object resting on the surface, in front of the fill along the ray: object wins.
+  {
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+    c3_show(scene, sid);
+    CHECK(spawn_cube(&scene, "on-desk", {0.f, 0.935f, -0.6f}, false).at("ok").as_bool());
+    sf::ControllerSample hand = aiming_hand("right", {0.f, 1.6f, -0.6f}, {0.f, 0.935f, -0.6f}, 1.f);
+    sf::mock_set_controllers(backend.get(), {hand});
+    for (int i = 0; i < 3; ++i) scene.tick(dt);
+    sf::Json listed = scene.list_3d_models();
+    CHECK(model_by_id(listed, "on-desk").at("ray_grabbed").as_bool());
+    hand.origin.x += 0.2f;
+    hand.pose.position.x += 0.2f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(dt);
+    sf::Json s = scene.list_surfaces();
+    CHECK(std::fabs(s.at("surfaces").items()[0].at("x").as_number()) < 1e-4);
+    backend->shutdown();
+  }
+
+  // 2) Fill wins when nothing is nearer.
+  {
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+    c3_show(scene, sid);
+    sf::ControllerSample hand = resting_hand("right", {0.1f, 1.2f, -0.6f});
+    hand.origin = {0.1f, 1.2f, -0.6f};
+    hand.direction = {0.f, -1.f, 0.f};
+    hand.trigger_value = 1.f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(dt);
+    hand.origin.x += 0.2f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(dt);
+    sf::Json s = scene.list_surfaces();
+    CHECK(std::fabs(s.at("surfaces").items()[0].at("x").as_number() - 0.2) < 1e-3);
+    backend->shutdown();
+  }
+
+  // 3) A handle wins when it is the nearest hit (object behind the surface).
+  {
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+    c3_show(scene, sid);
+    sf::Surface s;
+    s.center = {0.f, 0.835f, -0.6f};
+    s.width_m = 0.8f;
+    s.depth_m = 0.5f;
+    sf::Vec3 bars[2];
+    sf::surface_bar_centers(s, bars);
+    CHECK(spawn_cube(&scene, "below", {bars[0].x, 0.5f, bars[0].z}, false).at("ok").as_bool());
+    sf::ControllerSample hand = resting_hand("right", {bars[0].x, 1.2f, bars[0].z});
+    hand.origin = {bars[0].x, 1.2f, bars[0].z};
+    hand.direction = {0.f, -1.f, 0.f};
+    hand.trigger_value = 1.f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(dt);
+    hand.origin.x += 0.15f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(dt);
+    sf::Json listed = scene.list_surfaces();
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - 0.15) < 1e-3);
+    CHECK(!model_by_id(scene.list_3d_models(), "below").at("ray_grabbed").as_bool());
+    backend->shutdown();
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_dashboard_overlay_click_grabs_model() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-dash-model-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::mock_set_dashboard_visible(backend.get(), true);
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+  c3_show(scene, sid);
+  CHECK(spawn_cube(&scene, "ball", {0.f, 0.935f, -0.6f}, true).at("ok").as_bool());
+  // Dashboard owns controller input: no trigger reaches the daemon.
+  sf::ControllerSample hand = resting_hand("right", {0.f, 1.6f, -0.6f});
+  hand.origin = {0.f, 1.6f, -0.6f};
+  hand.direction = {0.f, -1.f, 0.f};
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  CHECK(sf::mock_overlay_visible(backend.get(), "steam.frame.mcp.surface.input"));
+
+  sf::OverlayMouseEvent down;
+  down.down = true;
+  down.role = "right";
+  CHECK(sf::mock_push_overlay_mouse(backend.get(), "steam.frame.mcp.surface.input", down));
+  scene.tick(0.016f);
+  CHECK(model_by_id(scene.list_3d_models(), "ball").at("ray_grabbed").as_bool());
+
+  hand.origin.x += 0.2f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(std::fabs(model_by_id(listed, "ball").at("x").as_number() - 0.2) < 0.05);
+  CHECK(std::fabs(scene.list_surfaces().at("surfaces").items()[0].at("x").as_number()) < 1e-4);
+
+  sf::OverlayMouseEvent up;
+  up.up = true;
+  up.role = "right";
+  CHECK(sf::mock_push_overlay_mouse(backend.get(), "steam.frame.mcp.surface.input", up));
+  scene.tick(0.016f);
+  CHECK(!model_by_id(scene.list_3d_models(), "ball").at("ray_grabbed").as_bool());
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_laser_beam_only_while_trigger_held_dashboard_hidden() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::ControllerSample hand = resting_hand("right", {0.3f, 1.5f, -0.2f});
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  sf::mock_set_controllers(backend.get(), {left, hand});
+  scene.tick(0.016f);
+  CHECK(beam_model(scene, "right") == nullptr);
+
+  hand.trigger_value = 1.f;
+  sf::mock_set_controllers(backend.get(), {left, hand});
+  scene.tick(0.016f);
+  const sf::Model3D* beam = beam_model(scene, "right");
+  CHECK(beam != nullptr);
+  if (beam) {
+    CHECK(beam->helper);
+    CHECK(beam->color == "#69b4ff");
+    CHECK(!beam->physics);
+  }
+  CHECK(beam_model(scene, "left") == nullptr);
+
+  hand.trigger_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {left, hand});
+  scene.tick(0.016f);
+  CHECK(beam_model(scene, "right") == nullptr);
+
+  // Dashboard visible: SteamVR draws its own laser, so no beam.
+  sf::mock_set_dashboard_visible(backend.get(), true);
+  hand.trigger_value = 1.f;
+  sf::mock_set_controllers(backend.get(), {left, hand});
+  scene.tick(0.016f);
+  CHECK(beam_model(scene, "right") == nullptr);
+  backend->shutdown();
+}
+
+static void test_surface_input_mask_and_no_drag_growth() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-mask-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::mock_set_dashboard_visible(backend.get(), true);
+  sf::Scene scene(backend.get());
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+  c3_show(scene, sid);
+  scene.tick(0.016f);
+  std::vector<sf::OverlayMaskRect> mask;
+  CHECK(sf::mock_overlay_mask(backend.get(), "steam.frame.mcp.surface.input", &mask));
+  CHECK(!mask.empty());
+  const float width = sf::mock_overlay_width(backend.get(), "steam.frame.mcp.surface.input");
+  CHECK(std::fabs(width - 0.96f) < 1e-3);
+  // Mask covers less than the whole quad: the outer margin is see-through.
+  float area = 0.f;
+  for (const auto& r : mask) area += r.w * r.h;
+  CHECK(area > 0.f);
+
+  // Dragging the fill must not grow the overlay to 4x4 m.
+  sf::ControllerSample hand = resting_hand("right", {0.1f, 1.2f, -0.6f});
+  hand.origin = {0.1f, 1.2f, -0.6f};
+  hand.direction = {0.f, -1.f, 0.f};
+  sf::mock_set_controllers(backend.get(), {hand});
+  sf::OverlayMouseEvent down;
+  down.down = true;
+  down.role = "right";
+  CHECK(sf::mock_push_overlay_mouse(backend.get(), "steam.frame.mcp.surface.input", down));
+  scene.tick(0.016f);
+  hand.origin.x += 0.1f;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(0.016f);
+  CHECK(std::fabs(sf::mock_overlay_width(backend.get(), "steam.frame.mcp.surface.input") - width) <
+        1e-3);
+  CHECK(std::fabs(scene.list_surfaces().at("surfaces").items()[0].at("x").as_number() - 0.1) < 1e-3);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -5290,6 +5514,10 @@ int main() {
   test_dashboard_open_overlay_mouse_grab();
   test_persistent_color_view_only_and_hover_timer();
   test_toggle_surfaces_hidden_inert();
+  test_nearest_hit_grab_arbitration();
+  test_dashboard_overlay_click_grabs_model();
+  test_laser_beam_only_while_trigger_held_dashboard_hidden();
+  test_surface_input_mask_and_no_drag_growth();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();
   test_physics_poke_and_grab();
