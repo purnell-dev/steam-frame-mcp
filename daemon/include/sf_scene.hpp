@@ -122,7 +122,7 @@ class Scene {
 
   struct RayDragState {
     enum class Target { None, Cursor, Model };
-    enum class Input { None, Trigger, Grip };
+    enum class Input { None, Trigger, Grip, Mouse };
     Target target = Target::None;
     Input input = Input::None;
     std::string hand;
@@ -159,7 +159,16 @@ class Scene {
   void ensure_cursor_for_bubbles(const PoseSample& hmd);
   bool cursor_is_ray_held() const;
   bool hand_is_ray_dragging(const std::string& role) const;
-  bool corner_handle_blocks_hand(const ControllerSample& c) const;
+  bool outline_drag_owns_hand(const std::string& role) const;
+  void poll_surface_input_mouse();
+  bool dashboard_mouse_mode() const;
+  bool hand_mouse_pressed(const ControllerSample& c,
+                          const std::vector<ControllerSample>& controllers) const;
+  bool hand_outline_pressed(const ControllerSample& c,
+                            const std::vector<ControllerSample>& controllers) const;
+  void begin_outline_drag(Surface* surface, const ControllerSample& c, int hit);
+  void sync_surface_input_mask(const Surface& surface);
+  void tick_laser_beam(const std::vector<ControllerSample>& controllers);
   bool grip_gesture_held(const std::string& role) const;
   bool hand_in_direct_physics_model_reach(const ControllerSample& c) const;
   bool ray_drag_input_held(const ControllerSample& c, RayDragState::Input input) const;
@@ -218,6 +227,18 @@ class Scene {
   bool surface_input_have_pose_ = false;
   bool surface_mouse_down_ = false;
   std::string surface_mouse_role_;
+  bool surface_mouse_has_uv_ = false;
+  float surface_mouse_u_ = 0.f;
+  float surface_mouse_v_ = 0.f;
+  std::vector<OverlayMaskRect> surface_input_mask_;
+  bool surface_input_mask_valid_ = false;
+  struct BeamCache {
+    bool shown = false;
+    Vec3 from_{};
+    Vec3 to_{};
+    bool holding = false;
+  };
+  BeamCache beam_[2];
   std::chrono::steady_clock::time_point last_tick_{};
   bool have_last_tick_ = false;
   std::map<std::string, Vec3> prev_controller_pos_;

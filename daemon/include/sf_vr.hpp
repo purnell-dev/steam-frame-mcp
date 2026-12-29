@@ -205,11 +205,23 @@ struct ToastResult {
   std::string error;
 };
 
+// One rectangle of an overlay intersection mask, in overlay texture pixels.
+struct OverlayMaskRect {
+  float x = 0.f;  // left
+  float y = 0.f;  // top
+  float w = 0.f;
+  float h = 0.f;
+};
+
 struct OverlayMouseEvent {
   bool down = false;
   bool up = false;
   bool focus_leave = false;
   std::string role;  // "left", "right", or "" if unspecified
+  // Laser hit in overlay GL UV space (bottom-left origin), when the event carried it.
+  bool has_uv = false;
+  float u = 0.f;
+  float v = 0.f;
 };
 
 class VrBackend {
@@ -289,6 +301,15 @@ class VrBackend {
     return false;
   }
 
+  // Restrict which parts of an overlay the SteamVR laser can hit (pixel-space
+  // rectangles, top-left origin). Empty clears the mask (whole quad hittable).
+  virtual bool set_overlay_intersection_mask(const std::string& key,
+                                             const std::vector<OverlayMaskRect>& rects) {
+    (void)key;
+    (void)rects;
+    return false;
+  }
+
   // Drain pending VREvent_MouseButtonDown/Up/FocusLeave events for an overlay.
   virtual std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) {
     (void)key;
@@ -308,6 +329,10 @@ bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
 bool mock_set_dashboard_visible(VrBackend* backend, bool visible);
 bool mock_push_overlay_mouse(VrBackend* backend, const std::string& key,
                              const OverlayMouseEvent& ev);
+bool mock_overlay_mask(VrBackend* backend, const std::string& key,
+                       std::vector<OverlayMaskRect>* out);
+float mock_overlay_width(VrBackend* backend, const std::string& key);
+bool mock_overlay_visible(VrBackend* backend, const std::string& key);
 int mock_haptic_count(VrBackend* backend);
 std::string mock_haptic_role(VrBackend* backend);
 unsigned short mock_haptic_duration_us(VrBackend* backend);

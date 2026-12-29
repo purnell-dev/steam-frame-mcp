@@ -154,13 +154,26 @@ class MockBackend : public VrBackend {
       std::lock_guard<std::mutex> lock(mu_);
       ++stats_.controller_calls;
       if (compute_overlay_hits) ++stats_.controller_hit_scans;
-      if (controllers_override_) return controllers_custom_;
+      if (controllers_override_ && !compute_overlay_hits) return controllers_custom_;
     }
     std::vector<OverlayQuad> quads;
     if (compute_overlay_hits) {
       for (const auto& o : overlays()) {
         quads.push_back(quad_from_sample(o));
       }
+    }
+    if (controllers_override_) {
+      std::vector<ControllerSample> custom;
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        custom = controllers_custom_;
+      }
+      if (compute_overlay_hits) {
+        for (auto& c : custom) {
+          if (c.connected && c.pose.valid) c.hit = closest_overlay_hit(c.origin, c.direction, quads);
+        }
+      }
+      return custom;
     }
 
     ControllerSample left;
@@ -364,6 +377,32 @@ class MockBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_intersection_mask(const std::string& key,
+                                     const std::vector<OverlayMaskRect>& rects) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!overlays_.count(key)) return false;
+    overlay_masks_[key] = rects;
+    return true;
+  }
+
+  std::vector<OverlayMaskRect> overlay_mask(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlay_masks_.find(key);
+    return it == overlay_masks_.end() ? std::vector<OverlayMaskRect>{} : it->second;
+  }
+
+  float overlay_width(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    return it == overlays_.end() ? -1.f : it->second.width_m;
+  }
+
+  bool overlay_visible(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    return it != overlays_.end() && it->second.visible;
+  }
+
   std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = overlay_mouse_events_.find(key);
@@ -497,6 +536,7 @@ class MockBackend : public VrBackend {
   mutable std::mutex mu_;
   std::map<std::string, Overlay> overlays_;
   std::map<std::string, std::vector<OverlayMouseEvent>> overlay_mouse_events_;
+  std::map<std::string, std::vector<OverlayMaskRect>> overlay_masks_;
   bool playspace_reset_ = false;
   bool controllers_override_ = false;
   std::vector<ControllerSample> controllers_custom_;
@@ -606,5 +646,24 @@ bool mock_queue_playspace_reset(VrBackend* backend) {
   if (!mock) return false;
   mock->queue_playspace_reset();
   return true;
+}
+}  // namespace sf
+
+namespace sf {
+bool mock_overlay_mask(VrBackend* backend, const std::string& key, std::vector<OverlayMaskRect>* out) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock || !out) return false;
+  *out = mock->overlay_mask(key);
+  return true;
+}
+
+float mock_overlay_width(VrBackend* backend, const std::string& key) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->overlay_width(key) : -1.f;
+}
+
+bool mock_overlay_visible(VrBackend* backend, const std::string& key) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock && mock->overlay_visible(key);
 }
 }  // namespace sf
