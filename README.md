@@ -168,7 +168,7 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
 | Tool | Description |
 | --- | --- |
 | `mark_surface` | Register a persisted horizontal tabletop surface at the pointing controller (optional outline + draggable corner handles). Newest wins: nearby surfaces within ~15 cm of its footprint at a similar height are replaced and listed in `replaced_ids`. |
-| `show_surface_outline` | Show or hide the outline and draggable corner handles for a registered surface. `persist=true` keeps it visible until hidden (otherwise it auto-fades after a few seconds). |
+| `show_surface_outline` | Show or hide the outline for a registered surface: a faint Steam-blue fill, rounded corner brackets that resize, and mid-span grab bars on the near and far edges that move the whole surface. Grab with trigger or grip. `persist=true` keeps it visible until hidden (otherwise it auto-fades after a few seconds). |
 | `list_surfaces` | List all active (persisted and session-only) tabletop surfaces. |
 | `remove_surface` | Remove a registered surface by `surface_id`. |
 

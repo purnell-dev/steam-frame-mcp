@@ -26,6 +26,20 @@ constexpr float kSurfaceOverrideMarginM = 0.15f;
 constexpr float kSurfaceOverrideHeightTolM = 0.10f;
 constexpr float kCornerHandleRadiusM = 0.045f;
 constexpr float kCornerProximityM = 0.07f;
+// C3 outline handles: rounded L-brackets (arm length) at the corners and grab-bar
+// pills mid-span on the near (+Z local) and far (-Z local) edges.
+constexpr float kBracketLengthM = 0.09f;
+constexpr float kBracketStrokeM = 0.018f;
+constexpr float kGrabBarLengthM = 0.26f;
+constexpr float kGrabBarThicknessM = 0.0098f;
+// Comfortable hit targets that cover the drawn bracket / bar plus a small margin.
+constexpr float kCornerHitRadiusM = 0.075f;
+constexpr float kCornerHitProximityM = 0.09f;
+constexpr float kBarHitRadiusM = 0.05f;
+constexpr float kBarHitProximityM = 0.07f;
+// Outline handle ids: 0..3 corners (same order as surface_corners), 4 near bar, 5 far bar.
+constexpr int kOutlineNearBar = 4;
+constexpr int kOutlineFarBar = 5;
 constexpr float kOutlineFadeUntouchedS = 3.0f;
 constexpr float kOutlineFadeAfterDragS = 2.0f;
 constexpr float kMinSurfaceSizeM = 0.08f;
@@ -71,7 +85,9 @@ struct SurfaceVisualizer {
   bool visible = false;
   bool dragging = false;
   bool sticky = false;  // keep visible until explicitly hidden (no auto-fade)
-  int drag_corner = -1;
+  int drag_corner = -1;  // outline handle being dragged (0..3 corner, 4/5 bar)
+  int hover_handle = -1;
+  Vec3 drag_offset{};  // bar move: surface center minus grab point (world)
   std::string drag_hand;
   float age_s = 0.f;
   float fade_after_s = kOutlineFadeUntouchedS;
@@ -101,6 +117,13 @@ bool surface_contains_xz(const Surface& s, Vec3 p, float height_tol_m = kSurface
 void surface_corners(const Surface& s, Vec3 out[4]);
 Vec3 surface_local_xz(const Surface& s, Vec3 world);
 int pick_corner_hit(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos);
+// World centers of the near (out[0]) and far (out[1]) mid-span grab bars.
+void surface_bar_centers(const Surface& s, Vec3 out[2]);
+// Drawn grab-bar length for this surface (shrinks on narrow surfaces).
+float surface_bar_length(const Surface& s);
+// Handle under the controller ray or close to the controller: 0..3 corner bracket,
+// 4/5 grab bar, -1 none. Corners win ties.
+int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos);
 Surface resize_surface_corner(const Surface& s, int corner, Vec3 world_point);
 Json surface_json(const Surface& s);
 bool parse_surface(const Json& j, Surface* out);

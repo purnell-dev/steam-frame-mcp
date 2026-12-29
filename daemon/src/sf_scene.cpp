@@ -1713,11 +1713,17 @@ bool stock_rendermodel_present(const char* name) {
 }  // namespace
 
 void Scene::show_surface_outline(const Surface& surface, float fade_after_s) {
+  // Handing the outline to another surface: drop the previous surface's pieces so
+  // no stale outline is left behind (ids embed the surface id).
+  if (!outline_.surface_id.empty() && outline_.surface_id != surface.id) {
+    scenegraph_.remove_helpers_with_prefix("__sf_outline_");
+  }
   outline_.surface_id = surface.id;
   outline_.visible = true;
   outline_.sticky = false;
   outline_.dragging = false;
   outline_.drag_corner = -1;
+  outline_.hover_handle = -1;
   outline_.age_s = 0.f;
   outline_.fade_after_s = fade_after_s;
   outline_.opacity = 0.55f;
@@ -1730,30 +1736,34 @@ void Scene::hide_surface_outline() {
   outline_ = SurfaceVisualizer{};
 }
 
+namespace {
+
+// Quaternion for a rotation about +Y by the surface yaw convention
+// (rotate_yaw: x' = x cos - z sin), i.e. a right-handed Y rotation by -yaw.
+Quat quat_surface_yaw(float yaw_rad) { return quat_from_euler_deg(0.f, -yaw_rad * kRadToDeg, 0.f); }
+
+}  // namespace
+
 void Scene::upsert_outline_models(const Surface& surface, float opacity) {
-  Vec3 corners[4];
-  surface_corners(surface, corners);
-  const Quat yaw = quat_from_euler_deg(0.f, surface.yaw_rad * kRadToDeg, 0.f);
-  // OEM style: SteamVR's stock unit_cube / unit_sphere rendermodels, tinted to the
-  // pale chaperone-boundary white with Valve locator-blue corner handles. Falls back
-  // to the legacy cyan/amber cubes when the stock models are not installed.
-  static const bool oem = stock_rendermodel_present("unit_cube") &&
-                          stock_rendermodel_present("unit_sphere");
-  const float thick = oem ? 0.008f : 0.012f;
-  const float flat = oem ? 0.003f : thick;
-  const char* edge_color = oem ? "#e6f1ff" : "#38bdf8";
-  const char* corner_color = oem ? "#4aa3ff" : "#fbbf24";
-  const char* edge_ids[4] = {"e0", "e1", "e2", "e3"};
-  const Vec3 edge_scale[4] = {{thick, flat, surface.depth_m},
-                              {surface.width_m, flat, thick},
-                              {thick, flat, surface.depth_m},
-                              {surface.width_m, flat, thick}};
-  const Vec3 edge_mid[4] = {(corners[0] + corners[1]) * 0.5f, (corners[1] + corners[2]) * 0.5f,
-                            (corners[2] + corners[3]) * 0.5f, (corners[3] + corners[0]) * 0.5f};
-  auto spawn_helper = [&](const std::string& suffix, Vec3 pos, Vec3 scale, const char* color,
-                          const char* source) {
+  const float yaw = surface.yaw_rad;
+  const Quat yaw_q = quat_surface_yaw(yaw);
+  // C3 style from SteamVR stock rendermodels (referenced by install path, never
+  // copied): unit_square fill, unit_cube strokes, unit_cylinder round caps/joins.
+  static const bool c3 = stock_rendermodel_present("unit_cube") &&
+                         stock_rendermodel_present("unit_cylinder") &&
+                         stock_rendermodel_present("unit_square");
+  const std::string prefix = "__sf_outline_" + surface.id + "_";
+  std::vector<std::string> keep;
+  const float op = clampf(opacity, 0.02f, 1.f);
+  auto spawn_piece = [&](const std::string& suffix, const char* source, Vec3 local, float lift,
+                         Vec3 scale, Quat local_rot, const char* color, float piece_opacity) {
+    Vec3 pos = surface.center + rotate_yaw(local, yaw);
+    pos.y = surface.center.y + lift;
+    const Quat rot = quat_mul(yaw_q, local_rot);
     Json p = Json::object();
-    p.set("id", Json(std::string("__sf_outline_") + surface.id + "_" + suffix));
+    const std::string id = prefix + suffix;
+    keep.push_back(id);
+    p.set("id", Json(id));
     p.set("source", Json(source));
     p.set("x", Json(pos.x));
     p.set("y", Json(pos.y));
@@ -1763,28 +1773,145 @@ void Scene::upsert_outline_models(const Surface& surface, float opacity) {
     sc.push(Json(scale.y));
     sc.push(Json(scale.z));
     p.set("scale", std::move(sc));
-    Json rot = Json::array();
-    rot.push(Json(yaw.w));
-    rot.push(Json(yaw.x));
-    rot.push(Json(yaw.y));
-    rot.push(Json(yaw.z));
-    p.set("rotation", std::move(rot));
+    Json r = Json::array();
+    r.push(Json(rot.w));
+    r.push(Json(rot.x));
+    r.push(Json(rot.y));
+    r.push(Json(rot.z));
+    p.set("rotation", std::move(r));
     p.set("color", Json(color));
     p.set("solid", Json(true));
-    p.set("opacity", Json(static_cast<double>(clampf(opacity, 0.02f, 1.f))));
+    p.set("opacity", Json(static_cast<double>(clampf(piece_opacity, 0.02f, 1.f))));
     p.set("helper", Json(true));
     scenegraph_.spawn_3d_model(p);
   };
-  for (int i = 0; i < 4; ++i) {
-    spawn_helper(edge_ids[i], edge_mid[i], edge_scale[i], edge_color, "unit_cube");
+  auto drop_stale = [&]() {
+    // Remove outline pieces that are no longer part of this outline (another
+    // surface's pieces, or leftovers from an earlier style).
+    std::vector<std::string> stale;
+    for (const auto& m : scenegraph_.models()) {
+      if (m.helper && m.id.rfind("__sf_outline_", 0) == 0 &&
+          std::find(keep.begin(), keep.end(), m.id) == keep.end()) {
+        stale.push_back(m.id);
+      }
+    }
+    for (const auto& id : stale) scenegraph_.remove_3d_model(id);
+  };
+
+  if (!c3) {
+    // Legacy fallback when the stock models are not installed: cyan edge cubes and
+    // amber corner cubes, now using the same yaw convention as the corners.
+    const float thick = 0.012f;
+    const float lhx = surface.width_m * 0.5f;
+    const float lhz = surface.depth_m * 0.5f;
+    const Vec3 edge_mid[4] = {{lhx, 0.f, 0.f}, {0.f, 0.f, -lhz}, {-lhx, 0.f, 0.f}, {0.f, 0.f, lhz}};
+    const Vec3 corner_local[4] = {{lhx, 0.f, lhz}, {lhx, 0.f, -lhz}, {-lhx, 0.f, -lhz},
+                                  {-lhx, 0.f, lhz}};
+    const char* edge_ids[4] = {"e0", "e1", "e2", "e3"};
+    for (int i = 0; i < 4; ++i) {
+      const bool along_z = (i % 2) == 0;
+      const Vec3 scale = along_z ? Vec3{thick, thick, surface.depth_m}
+                                 : Vec3{surface.width_m, thick, thick};
+      spawn_piece(edge_ids[i], "unit_cube", edge_mid[i], 0.f, scale,
+                  Quat{}, "#38bdf8", op);
+    }
+    const char* corner_ids[4] = {"c0", "c1", "c2", "c3"};
+    for (int i = 0; i < 4; ++i) {
+      spawn_piece(corner_ids[i], "unit_cube", corner_local[i], 0.f,
+                  {0.03f, 0.03f, 0.03f}, Quat{}, "#fbbf24", op);
+    }
+    drop_stale();
+    return;
   }
-  const char* corner_ids[4] = {"c0", "c1", "c2", "c3"};
-  // unit_sphere has radius ~1 m, so a 0.022 scale gives a ~4.4 cm handle.
-  const Vec3 handle = oem ? Vec3{0.022f, 0.022f, 0.022f} : Vec3{0.03f, 0.03f, 0.03f};
+
+  const int held = outline_.dragging ? outline_.drag_corner : -1;
+  const int hover = outline_.hover_handle;
+  const bool any_hover = hover >= 0 || outline_.dragging;
+  // Brackets are #69B4FF at rest (mockup C3); bars are Steam selected cyan and
+  // brighten to #69B4FF on hover. The held handle turns white while dragging.
+  auto handle_color = [&](int handle, bool bracket) -> const char* {
+    if (held == handle) return "#ffffff";
+    if (bracket) return "#69b4ff";
+    return (any_hover || hover == handle) ? "#69b4ff" : "#43b8e7";
+  };
+
+  // Tinted translucent fill, Steam blue #1F83E0 at 18 % (scaled down while fading).
+  // unit_square lies in XY and faces -Z, so pitch it +90 deg about X to lie flat facing up.
+  const float fill_opacity = 0.18f * std::min(1.f, op / 0.55f);
+  spawn_piece("fill", "unit_square", {0.f, 0.f, 0.f}, 0.001f,
+              {surface.width_m * 0.5f, surface.depth_m * 0.5f, 1.f},
+              quat_from_euler_deg(90.f, 0.f, 0.f), "#1f83e0", fill_opacity);
+
+  const float hx = surface.width_m * 0.5f;
+  const float hz = surface.depth_m * 0.5f;
+  const float L = std::min(kBracketLengthM, std::min(hx, hz));
+  const float rr = L / 3.f;   // corner radius of the bracket centerline
+  const float t = L / 5.f;    // stroke width
+  const float flat = 0.0025f;  // cylinder half-height scale: unit_cylinder is 2 m tall
+  const float stroke_h = 0.003f;
+  const float lift = 0.0025f;
+  const float cx[4] = {hx, hx, -hx, -hx};
+  const float cz[4] = {hz, -hz, -hz, hz};
+  const float sx[4] = {-1.f, -1.f, 1.f, 1.f};  // inward directions
+  const float sz[4] = {-1.f, 1.f, 1.f, -1.f};
+  const Quat ident{};
   for (int i = 0; i < 4; ++i) {
-    spawn_helper(corner_ids[i], corners[i], handle, corner_color,
-                 oem ? "unit_sphere" : "unit_cube");
+    const std::string b = "k" + std::to_string(i);
+    const char* col = handle_color(i, true);
+    const float arm_len = L - rr;
+    const float arm_mid = (L + rr) * 0.5f;
+    // Arm along the X edge.
+    spawn_piece(b + "ax", "unit_cube", {cx[i] + sx[i] * arm_mid, 0.f, cz[i]}, lift,
+                {arm_len, stroke_h, t}, ident, col, op);
+    // Arm along the Z edge.
+    spawn_piece(b + "az", "unit_cube", {cx[i], 0.f, cz[i] + sz[i] * arm_mid}, lift,
+                {t, stroke_h, arm_len}, ident, col, op);
+    // Round caps at the free arm ends.
+    spawn_piece(b + "cx", "unit_cylinder", {cx[i] + sx[i] * L, 0.f, cz[i]}, lift,
+                {t * 0.5f, flat, t * 0.5f}, ident, col, op);
+    spawn_piece(b + "cz", "unit_cylinder", {cx[i], 0.f, cz[i] + sz[i] * L}, lift,
+                {t * 0.5f, flat, t * 0.5f}, ident, col, op);
+    // Rounded elbow: three chords of the quarter arc.
+    const float acx = cx[i] + sx[i] * rr;
+    const float acz = cz[i] + sz[i] * rr;
+    const float ux = -sx[i];
+    const float uz = -sz[i];
+    constexpr int kSegs = 3;
+    Vec3 pts[kSegs + 1];
+    for (int k = 0; k <= kSegs; ++k) {
+      const float a = (3.14159265f * 0.5f) * static_cast<float>(k) / kSegs;
+      pts[k] = {acx + ux * rr * std::cos(a), 0.f, acz + uz * rr * std::sin(a)};
+    }
+    for (int k = 0; k < kSegs; ++k) {
+      const Vec3 d = pts[k + 1] - pts[k];
+      const float len = std::sqrt(d.x * d.x + d.z * d.z) + t * 0.35f;
+      const float local_yaw = std::atan2(d.z, d.x);
+      spawn_piece(b + "r" + std::to_string(k), "unit_cube", (pts[k] + pts[k + 1]) * 0.5f, lift,
+                  {len, stroke_h, t}, quat_surface_yaw(local_yaw), col, op);
+    }
+    // Round the joints between arc chords.
+    for (int k = 1; k < kSegs; ++k) {
+      spawn_piece(b + "j" + std::to_string(k), "unit_cylinder", pts[k], lift,
+                  {t * 0.5f, flat, t * 0.5f}, ident, col, op);
+    }
   }
+
+  const float bar_len = surface_bar_length(surface);
+  const float bar_t = kGrabBarThicknessM * (bar_len / kGrabBarLengthM);
+  for (int b = 0; b < 2; ++b) {
+    const int handle = kOutlineNearBar + b;
+    const char* col = handle_color(handle, false);
+    const float z = (b == 0 ? 1.f : -1.f) * hz;
+    const std::string id = b == 0 ? "bn" : "bf";
+    spawn_piece(id, "unit_cube", {0.f, 0.f, z}, lift,
+                {std::max(0.005f, bar_len - bar_t), stroke_h, bar_t}, ident, col, op);
+    for (int e = 0; e < 2; ++e) {
+      const float x = (e == 0 ? -1.f : 1.f) * (bar_len - bar_t) * 0.5f;
+      spawn_piece(id + (e == 0 ? "a" : "b"), "unit_cylinder", {x, 0.f, z}, lift,
+                  {bar_t * 0.5f, flat, bar_t * 0.5f}, ident, col, op);
+    }
+  }
+  drop_stale();
 }
 
 Json Scene::trigger_haptic(const Json& params) {
@@ -2164,6 +2291,21 @@ void Scene::poll_playspace_reset() {
   }
 }
 
+namespace {
+
+// Where the controller ray meets the surface plane, or the controller itself
+// projected onto that plane when the ray misses it.
+Vec3 outline_plane_point(const ControllerSample& c, float y) {
+  Vec3 plane;
+  if (!ray_hit_plane_y(c.origin, c.direction, y, &plane)) {
+    plane = c.origin;
+    plane.y = y;
+  }
+  return plane;
+}
+
+}  // namespace
+
 void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controllers) {
   if (!outline_.visible || outline_.surface_id.empty()) return;
   Surface* surface = surfaces_.find(outline_.surface_id);
@@ -2174,16 +2316,19 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
   bool holding = false;
   for (const auto& c : controllers) {
     if (!c.connected || !c.pose.valid) continue;
-    if (c.trigger_value < 0.5f) continue;
-    const int hit = pick_corner_hit(*surface, c.origin, c.direction, c.origin);
+    // Grab with the trigger or the grip (same analog grip gesture as object grabs).
+    const bool grab = c.trigger_value >= 0.5f || grip_gesture_held(c.role);
     if (outline_.dragging && outline_.drag_hand == c.role) {
+      if (!grab) continue;
       holding = true;
-      Vec3 plane;
-      if (!ray_hit_plane_y(c.origin, c.direction, surface->center.y, &plane)) {
-        plane = c.origin;
-        plane.y = surface->center.y;
+      const Vec3 plane = outline_plane_point(c, surface->center.y);
+      if (outline_.drag_corner >= kOutlineNearBar) {
+        // Grab bar: move the whole surface in its plane, keeping yaw and height.
+        surface->center.x = plane.x + outline_.drag_offset.x;
+        surface->center.z = plane.z + outline_.drag_offset.z;
+      } else {
+        *surface = resize_surface_corner(*surface, outline_.drag_corner, plane);
       }
-      *surface = resize_surface_corner(*surface, outline_.drag_corner, plane);
       promote_surface(surface);
       persist_surfaces();
       outline_.age_s = 0.f;
@@ -2191,23 +2336,26 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
       upsert_outline_models(*surface, outline_.opacity);
       continue;
     }
-    if (hit >= 0) {
-      outline_.dragging = true;
-      outline_.drag_corner = hit;
-      outline_.drag_hand = c.role;
-      outline_.age_s = 0.f;
-      outline_.opacity = 1.f;
-      holding = true;
-      Vec3 plane;
-      if (!ray_hit_plane_y(c.origin, c.direction, surface->center.y, &plane)) {
-        plane = c.origin;
-        plane.y = surface->center.y;
-      }
+    if (outline_.dragging || !grab) continue;
+    const int hit = pick_outline_handle(*surface, c.origin, c.direction, c.origin);
+    if (hit < 0) continue;
+    outline_.dragging = true;
+    outline_.drag_corner = hit;
+    outline_.drag_hand = c.role;
+    outline_.hover_handle = hit;
+    outline_.age_s = 0.f;
+    outline_.opacity = 1.f;
+    holding = true;
+    const Vec3 plane = outline_plane_point(c, surface->center.y);
+    if (hit >= kOutlineNearBar) {
+      outline_.drag_offset = surface->center - plane;
+      outline_.drag_offset.y = 0.f;
+    } else {
       *surface = resize_surface_corner(*surface, hit, plane);
       promote_surface(surface);
       persist_surfaces();
-      upsert_outline_models(*surface, outline_.opacity);
     }
+    upsert_outline_models(*surface, outline_.opacity);
   }
   if (outline_.dragging && !holding) {
     outline_.dragging = false;
@@ -2215,10 +2363,22 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
     outline_.drag_hand.clear();
     outline_.age_s = 0.f;
     outline_.fade_after_s = kOutlineFadeAfterDragS;
-    outline_.opacity = 1.f;
+    outline_.opacity = outline_.sticky ? 0.9f : 1.f;
     persist_surfaces();
+    upsert_outline_models(*surface, outline_.opacity);
   }
   if (outline_.dragging) return;
+  // Hover feedback: brighten the grab bars while a controller points at a handle.
+  int hover = -1;
+  for (const auto& c : controllers) {
+    if (!c.connected || !c.pose.valid) continue;
+    hover = pick_outline_handle(*surface, c.origin, c.direction, c.origin);
+    if (hover >= 0) break;
+  }
+  if (hover != outline_.hover_handle) {
+    outline_.hover_handle = hover;
+    upsert_outline_models(*surface, outline_.opacity);
+  }
   if (outline_.sticky) return;  // keep-visible until explicitly hidden
   outline_.age_s += dt;
   if (outline_.age_s < outline_.fade_after_s) return;
@@ -2293,7 +2453,7 @@ bool Scene::corner_handle_blocks_hand(const ControllerSample& c) const {
   if (outline_.dragging && outline_.drag_hand == c.role) return true;
   const Surface* surface = surfaces_.find(outline_.surface_id);
   if (!surface) return false;
-  return pick_corner_hit(*surface, c.origin, c.direction, c.origin) >= 0;
+  return pick_outline_handle(*surface, c.origin, c.direction, c.origin) >= 0;
 }
 
 ModelRayBounds Scene::model_ray_bounds(const Model3D& model) const {
