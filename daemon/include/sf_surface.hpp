@@ -20,6 +20,10 @@ constexpr float kControllerShellOffsetM = 0.035f;
 constexpr float kDefaultSurfaceWidthM = 0.80f;
 constexpr float kDefaultSurfaceDepthM = 0.50f;
 constexpr float kSurfaceHeightTolM = 0.08f;
+// Newest-wins proximity override: a new surface replaces existing surfaces whose
+// footprint comes within this margin of its own footprint (~6 in) at a similar height.
+constexpr float kSurfaceOverrideMarginM = 0.15f;
+constexpr float kSurfaceOverrideHeightTolM = 0.10f;
 constexpr float kCornerHandleRadiusM = 0.045f;
 constexpr float kCornerProximityM = 0.07f;
 constexpr float kOutlineFadeUntouchedS = 3.0f;
@@ -66,6 +70,7 @@ struct SurfaceVisualizer {
   std::string surface_id;
   bool visible = false;
   bool dragging = false;
+  bool sticky = false;  // keep visible until explicitly hidden (no auto-fade)
   int drag_corner = -1;
   std::string drag_hand;
   float age_s = 0.f;
@@ -79,6 +84,19 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
 
 Vec3 surface_center_from_controller(Vec3 controller_pos, float y_offset_m = kControllerShellOffsetM);
 float surface_yaw_from_sample(const RestingSample& hand);
+// True when the two horizontal rectangles are within margin_m of each other in XZ
+// (yaw-aware; overlapping counts) and their heights differ by at most height_tol_m.
+bool surfaces_near(const Surface& a, const Surface& b, float margin_m = kSurfaceOverrideMarginM,
+                   float height_tol_m = kSurfaceOverrideHeightTolM);
+// XZ distance between the two yaw-aware footprints (0 when they touch or overlap).
+float surface_footprint_distance(const Surface& a, const Surface& b);
+
+struct SurfaceOverrideResult {
+  Surface surface;
+  std::vector<std::string> replaced_ids;
+  bool skipped = false;  // resting surface suppressed by a nearby manual surface
+};
+
 bool surface_contains_xz(const Surface& s, Vec3 p, float height_tol_m = kSurfaceHeightTolM);
 void surface_corners(const Surface& s, Vec3 out[4]);
 Vec3 surface_local_xz(const Surface& s, Vec3 world);
@@ -102,6 +120,11 @@ class SurfaceRegistry {
   const Surface* find(const std::string& id) const;
   bool contains_controller(Vec3 p) const;
   Surface add(Surface s);
+  // Newest wins. manual=true: remove every nearby surface (manual or passive), then add.
+  // manual=false (passive resting): if a nearby persistent manual surface exists, skip;
+  // otherwise remove nearby passive surfaces, then add.
+  SurfaceOverrideResult add_overriding(Surface s, bool manual);
+  std::vector<std::string> nearby_ids(const Surface& s) const;
   bool remove(const std::string& id);
   Json to_json() const;
   int passive_count() const;

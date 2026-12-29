@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -1699,9 +1700,22 @@ void Scene::promote_surface(Surface* surface) {
   surface->source = "manual";
 }
 
+namespace {
+
+// SteamVR stock rendermodels, referenced by install path only (never copied).
+bool stock_rendermodel_present(const char* name) {
+  const std::filesystem::path path = std::filesystem::path("/opt/steamvr/resources/rendermodels") /
+                                     name / (std::string(name) + ".obj");
+  std::error_code ec;
+  return std::filesystem::exists(path, ec);
+}
+
+}  // namespace
+
 void Scene::show_surface_outline(const Surface& surface, float fade_after_s) {
   outline_.surface_id = surface.id;
   outline_.visible = true;
+  outline_.sticky = false;
   outline_.dragging = false;
   outline_.drag_corner = -1;
   outline_.age_s = 0.f;
@@ -1720,18 +1734,27 @@ void Scene::upsert_outline_models(const Surface& surface, float opacity) {
   Vec3 corners[4];
   surface_corners(surface, corners);
   const Quat yaw = quat_from_euler_deg(0.f, surface.yaw_rad * kRadToDeg, 0.f);
-  const float thick = 0.012f;
+  // OEM style: SteamVR's stock unit_cube / unit_sphere rendermodels, tinted to the
+  // pale chaperone-boundary white with Valve locator-blue corner handles. Falls back
+  // to the legacy cyan/amber cubes when the stock models are not installed.
+  static const bool oem = stock_rendermodel_present("unit_cube") &&
+                          stock_rendermodel_present("unit_sphere");
+  const float thick = oem ? 0.008f : 0.012f;
+  const float flat = oem ? 0.003f : thick;
+  const char* edge_color = oem ? "#e6f1ff" : "#38bdf8";
+  const char* corner_color = oem ? "#4aa3ff" : "#fbbf24";
   const char* edge_ids[4] = {"e0", "e1", "e2", "e3"};
-  const Vec3 edge_scale[4] = {{thick, thick, surface.depth_m},
-                              {surface.width_m, thick, thick},
-                              {thick, thick, surface.depth_m},
-                              {surface.width_m, thick, thick}};
+  const Vec3 edge_scale[4] = {{thick, flat, surface.depth_m},
+                              {surface.width_m, flat, thick},
+                              {thick, flat, surface.depth_m},
+                              {surface.width_m, flat, thick}};
   const Vec3 edge_mid[4] = {(corners[0] + corners[1]) * 0.5f, (corners[1] + corners[2]) * 0.5f,
                             (corners[2] + corners[3]) * 0.5f, (corners[3] + corners[0]) * 0.5f};
-  auto spawn_helper = [&](const std::string& suffix, Vec3 pos, Vec3 scale, const char* color) {
+  auto spawn_helper = [&](const std::string& suffix, Vec3 pos, Vec3 scale, const char* color,
+                          const char* source) {
     Json p = Json::object();
     p.set("id", Json(std::string("__sf_outline_") + surface.id + "_" + suffix));
-    p.set("source", Json("unit_cube"));
+    p.set("source", Json(source));
     p.set("x", Json(pos.x));
     p.set("y", Json(pos.y));
     p.set("z", Json(pos.z));
@@ -1752,10 +1775,16 @@ void Scene::upsert_outline_models(const Surface& surface, float opacity) {
     p.set("helper", Json(true));
     scenegraph_.spawn_3d_model(p);
   };
-  for (int i = 0; i < 4; ++i) spawn_helper(edge_ids[i], edge_mid[i], edge_scale[i], "#38bdf8");
+  for (int i = 0; i < 4; ++i) {
+    spawn_helper(edge_ids[i], edge_mid[i], edge_scale[i], edge_color, "unit_cube");
+  }
   const char* corner_ids[4] = {"c0", "c1", "c2", "c3"};
-  const Vec3 handle{0.03f, 0.03f, 0.03f};
-  for (int i = 0; i < 4; ++i) spawn_helper(corner_ids[i], corners[i], handle, "#fbbf24");
+  // unit_sphere has radius ~1 m, so a 0.022 scale gives a ~4.4 cm handle.
+  const Vec3 handle = oem ? Vec3{0.022f, 0.022f, 0.022f} : Vec3{0.03f, 0.03f, 0.03f};
+  for (int i = 0; i < 4; ++i) {
+    spawn_helper(corner_ids[i], corners[i], handle, corner_color,
+                 oem ? "unit_sphere" : "unit_cube");
+  }
 }
 
 Json Scene::trigger_haptic(const Json& params) {
@@ -1810,6 +1839,7 @@ Json Scene::list_surfaces() const {
   r.set("surfaces", surfaces_.to_json());
   r.set("outline_visible", Json(outline_.visible));
   r.set("outline_surface_id", Json(outline_.surface_id));
+  r.set("outline_persist", Json(outline_.visible && outline_.sticky));
   return r;
 }
 
@@ -1817,6 +1847,7 @@ Json Scene::show_surface_outline_for(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
   std::string id = params.at("surface_id").as_string(params.at("id").as_string());
   const bool visible = params.at("visible").as_bool(true);
+  const bool sticky = params.at("persist").as_bool(params.at("sticky").as_bool(false));
   Json r = Json::object();
   if (id.empty() && !surfaces_.surfaces().empty()) id = surfaces_.surfaces().back().id;
   Surface* surface = id.empty() ? nullptr : surfaces_.find(id);
@@ -1829,6 +1860,11 @@ Json Scene::show_surface_outline_for(const Json& params) {
   }
   if (visible) {
     show_surface_outline(*surface, kOutlineFadeUntouchedS);
+    if (sticky) {
+      outline_.sticky = true;
+      outline_.opacity = 0.9f;
+      upsert_outline_models(*surface, outline_.opacity);
+    }
   } else if (outline_.surface_id == id) {
     hide_surface_outline();
   }
@@ -1836,6 +1872,7 @@ Json Scene::show_surface_outline_for(const Json& params) {
   r.set("id", Json(id));
   r.set("outline_visible", Json(outline_.visible && outline_.surface_id == id));
   r.set("outline_surface_id", Json(outline_.surface_id));
+  r.set("outline_persist", Json(outline_.visible && outline_.sticky));
   return r;
 }
 
@@ -1880,13 +1917,32 @@ Json Scene::mark_surface(const Json& params) {
   s.yaw_rad = surface_yaw_from_sample(sample);
   s.source = "manual";
   if (params.has("yaw_rad")) s.yaw_rad = static_cast<float>(params.at("yaw_rad").as_number(s.yaw_rad));
-  Surface added = surfaces_.add(s);
+  // Newest wins: drop every surface within kSurfaceOverrideMarginM of this footprint.
+  SurfaceOverrideResult placed = surfaces_.add_overriding(s, true);
+  Surface added = placed.surface;
+  bool outline_replaced = false;
+  for (const auto& id : placed.replaced_ids) {
+    if (outline_.surface_id == id) outline_replaced = true;
+  }
+  if (!placed.replaced_ids.empty()) {
+    std::string ids;
+    for (const auto& id : placed.replaced_ids) ids += (ids.empty() ? "" : ",") + id;
+    std::fprintf(stderr, "mark_surface %s replaced nearby surfaces: %s\n", added.id.c_str(),
+                 ids.c_str());
+  }
   persist_surfaces();
   const bool show_outline = params.at("show_outline").as_bool(true);
-  if (show_outline) show_surface_outline(added, kOutlineFadeUntouchedS);
+  if (show_outline) {
+    show_surface_outline(added, kOutlineFadeUntouchedS);
+  } else if (outline_replaced) {
+    hide_surface_outline();
+  }
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("surface", surface_json(added));
+  Json replaced = Json::array();
+  for (const auto& id : placed.replaced_ids) replaced.push(Json(id));
+  r.set("replaced_ids", std::move(replaced));
   r.set("outline_visible", Json(outline_.visible && outline_.surface_id == added.id));
   r.set("id", Json(added.id));
   r.set("hand", Json(c.role));
@@ -2045,7 +2101,6 @@ void Scene::tick_resting(float dt, const PoseSample& hmd,
     resting_update(states[i], sample, hmd_pos, dt, &should);
     if (!should) continue;
     Vec3 table = surface_center_from_controller(sample.position);
-    if (surfaces_.contains_controller(table)) continue;
     Surface s;
     s.name = std::string("resting-") + roles[i];
     s.center = table;
@@ -2054,9 +2109,22 @@ void Scene::tick_resting(float dt, const PoseSample& hmd,
     s.yaw_rad = surface_yaw_from_sample(sample);
     s.source = "resting";
     s.persistent = false;
+    // Newest wins among passive surfaces within kSurfaceOverrideMarginM; a nearby
+    // persistent manual surface suppresses the resting one instead.
+    SurfaceOverrideResult placed = surfaces_.add_overriding(s, false);
+    if (placed.skipped) continue;
+    for (const auto& id : placed.replaced_ids) {
+      std::fprintf(stderr, "resting surface %s replaced nearby passive surface %s\n",
+                   placed.surface.id.c_str(), id.c_str());
+      if (outline_.surface_id == id) {
+        // Carry a visible outline over to the replacement.
+        const bool sticky = outline_.sticky;
+        show_surface_outline(placed.surface, kOutlineFadeUntouchedS);
+        outline_.sticky = sticky;
+      }
+    }
     // Passive resting detection stays silent and session-only: register in memory,
     // no outline, never written to surfaces.json. Capped at kMaxPassiveSurfaces.
-    surfaces_.add(s);
     for (const auto& evicted : surfaces_.cap_passive(kMaxPassiveSurfaces)) {
       if (outline_.surface_id == evicted) hide_surface_outline();
     }
@@ -2151,6 +2219,7 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
     persist_surfaces();
   }
   if (outline_.dragging) return;
+  if (outline_.sticky) return;  // keep-visible until explicitly hidden
   outline_.age_s += dt;
   if (outline_.age_s < outline_.fade_after_s) return;
   const float fade_s = 0.4f;

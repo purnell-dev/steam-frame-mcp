@@ -150,3 +150,41 @@ def test_native_passive_detection_is_silent(tmp_path: Path) -> None:
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_mark_surface_newest_wins_nearby(tmp_path: Path) -> None:
+    sock = str(tmp_path / "override.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    client = DaemonClient(socket_path=sock)
+    tools.set_client(client)
+    try:
+        first = client.call("mark_surface", {"name": "desk", "x": 0.5, "z": -0.6})
+        assert first["replaced_ids"] == []
+        second = client.call("mark_surface", {"name": "desk", "x": 0.55, "z": -0.6})
+        assert second["replaced_ids"] == [first["id"]]
+        listed = tools.list_surfaces()
+        assert [s["id"] for s in listed["surfaces"]] == [second["id"]]
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_show_surface_outline_persist(tmp_path: Path) -> None:
+    sock = str(tmp_path / "sticky.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    tools.set_client(DaemonClient(socket_path=sock))
+    try:
+        marked = tools.mark_surface("desk", hand="right")
+        shown = tools.show_surface_outline(marked["id"], persist=True)
+        assert shown["ok"] is True
+        assert shown["outline_visible"] is True
+        assert shown["outline_persist"] is True
+        assert tools.list_surfaces()["outline_persist"] is True
+        hidden = tools.show_surface_outline(marked["id"], visible=False)
+        assert hidden["outline_visible"] is False
+        assert hidden["outline_persist"] is False
+    finally:
+        tools.set_client(None)
+        daemon.stop()

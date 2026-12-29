@@ -1617,9 +1617,12 @@ def mark_surface(
     )
 
 
-def show_surface_outline(surface_id: str = "", visible: bool = True) -> dict[str, Any]:
+def show_surface_outline(
+    surface_id: str = "", visible: bool = True, persist: bool = False
+) -> dict[str, Any]:
     return _daemon_call(
-        "show_surface_outline", {"surface_id": surface_id, "visible": visible}
+        "show_surface_outline",
+        {"surface_id": surface_id, "visible": visible, "persist": persist},
     )
 
 

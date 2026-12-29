@@ -4261,6 +4261,230 @@ static void test_style_c_bubbles_and_name_pill() {
   backend->shutdown();
 }
 
+
+static sf::Surface mk_surface(const std::string& name, float x, float y, float z, float yaw = 0.f,
+                              bool passive = false, float w = 0.8f, float d = 0.5f) {
+  sf::Surface s;
+  s.name = name;
+  s.center = {x, y, z};
+  s.yaw_rad = yaw;
+  s.width_m = w;
+  s.depth_m = d;
+  s.source = passive ? "resting" : "manual";
+  s.persistent = !passive;
+  return s;
+}
+
+static void test_surface_proximity_override() {
+  // Footprint distance: identical -> 0; side gap along X; yaw-aware.
+  sf::Surface a = mk_surface("a", 0.f, 0.8f, 0.f);
+  CHECK(sf::surface_footprint_distance(a, a) == 0.f);
+  sf::Surface gap10 = mk_surface("g", 0.9f, 0.8f, 0.f);  // edges at 0.4 and 0.5 -> 0.10 gap
+  CHECK(std::fabs(sf::surface_footprint_distance(a, gap10) - 0.10f) < 1e-4f);
+  sf::Surface gap20 = mk_surface("g", 1.0f, 0.8f, 0.f);  // 0.20 gap
+  CHECK(std::fabs(sf::surface_footprint_distance(a, gap20) - 0.20f) < 1e-4f);
+  CHECK(sf::surfaces_near(a, gap10));
+  CHECK(!sf::surfaces_near(a, gap20));
+  // Slight move (5 cm) of the same desk footprint overlaps heavily.
+  CHECK(sf::surfaces_near(a, mk_surface("m", 0.05f, 0.8f, 0.f)));
+  // Height tolerance (0.10 m).
+  CHECK(sf::surfaces_near(a, mk_surface("h", 0.05f, 0.89f, 0.f)));
+  CHECK(!sf::surfaces_near(a, mk_surface("h", 0.05f, 0.95f, 0.f)));
+  // Yaw: b rotated 90 deg centered 0.5 m along +Z. a depth half 0.25, b width half 0.4 -> overlap.
+  sf::Surface rot = mk_surface("r", 0.f, 0.8f, 0.5f, 1.5707963f);
+  CHECK(sf::surface_footprint_distance(a, rot) == 0.f);
+  // Same center offset along +Z without rotation: b depth half 0.25 -> gap 0.
+  // Move to z=0.75: unrotated gap = 0.75-0.25-0.25 = 0.25; rotated, b extends 0.4 along z -> gap 0.10.
+  sf::Surface rot2 = mk_surface("r", 0.f, 0.8f, 0.75f, 1.5707963f);
+  CHECK(std::fabs(sf::surface_footprint_distance(a, rot2) - 0.10f) < 1e-4f);
+  sf::Surface unrot2 = mk_surface("u", 0.f, 0.8f, 0.75f);
+  CHECK(std::fabs(sf::surface_footprint_distance(a, unrot2) - 0.25f) < 1e-4f);
+  // Corner-to-corner diagonal gap: offset (0.4+0.4+0.06, 0.25+0.25+0.08) -> dist 0.10.
+  sf::Surface diag = mk_surface("d", 0.86f, 0.8f, 0.58f);
+  CHECK(std::fabs(sf::surface_footprint_distance(a, diag) - 0.10f) < 1e-4f);
+
+  // Registry: manual newest wins over manual + passive.
+  {
+    sf::SurfaceRegistry reg;
+    sf::Surface first = reg.add(mk_surface("first", 0.f, 0.8f, 0.f));
+    sf::Surface passive = reg.add(mk_surface("passive", 0.3f, 0.8f, 0.1f, 0.f, true));
+    sf::Surface far = reg.add(mk_surface("far", 3.f, 0.8f, 0.f));
+    sf::Surface high = reg.add(mk_surface("shelf", 0.f, 1.1f, 0.f));
+    sf::SurfaceOverrideResult res = reg.add_overriding(mk_surface("newest", 0.05f, 0.8f, 0.f), true);
+    CHECK(!res.skipped);
+    CHECK(res.replaced_ids.size() == 2);
+    CHECK(reg.find(first.id) == nullptr);
+    CHECK(reg.find(passive.id) == nullptr);
+    CHECK(reg.find(far.id) != nullptr);
+    CHECK(reg.find(high.id) != nullptr);
+    CHECK(reg.find(res.surface.id) != nullptr);
+    CHECK(reg.surfaces().size() == 3);
+  }
+  // Registry: resting newest wins over passive, but never deletes a manual surface.
+  {
+    sf::SurfaceRegistry reg;
+    sf::Surface p1 = reg.add(mk_surface("p1", 0.f, 0.8f, 0.f, 0.f, true));
+    sf::SurfaceOverrideResult res =
+        reg.add_overriding(mk_surface("p2", 0.05f, 0.8f, 0.02f, 0.f, true), false);
+    CHECK(!res.skipped);
+    CHECK(res.replaced_ids.size() == 1 && res.replaced_ids[0] == p1.id);
+    CHECK(reg.surfaces().size() == 1);
+    sf::Surface manual = reg.add(mk_surface("desk", 2.f, 0.8f, 0.f));
+    sf::SurfaceOverrideResult skip =
+        reg.add_overriding(mk_surface("p3", 2.1f, 0.8f, 0.f, 0.f, true), false);
+    CHECK(skip.skipped);
+    CHECK(reg.find(manual.id) != nullptr);
+    CHECK(reg.surfaces().size() == 2);
+  }
+
+  // Scene: two manual marks 5 cm apart -> only the newest remains, replaced_ids reported,
+  // and the removal is persisted.
+  const std::string cfg = std::string("/tmp/sf-mcp-native-override-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  {
+    sf::Scene scene(backend.get());
+    sf::Json m1 = sf::Json::object();
+    m1.set("name", sf::Json("desk"));
+    m1.set("x", sf::Json(0.0));
+    m1.set("y", sf::Json(0.835));
+    m1.set("z", sf::Json(-0.6));
+    sf::Json r1 = scene.mark_surface(m1);
+    CHECK(r1.at("replaced_ids").items().empty());
+    sf::Json m2 = m1;
+    m2.set("x", sf::Json(0.05));
+    sf::Json r2 = scene.mark_surface(m2);
+    CHECK(r2.at("replaced_ids").items().size() == 1);
+    CHECK(r2.at("replaced_ids").items()[0].as_string() == r1.at("id").as_string());
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("id").as_string() == r2.at("id").as_string());
+    CHECK(listed.at("outline_surface_id").as_string() == r2.at("id").as_string());
+    const std::string disk = read_file_text(cfg + "/surfaces.json");
+    CHECK(disk.find("\"" + r1.at("id").as_string() + "\"") == std::string::npos);
+    CHECK(disk.find("\"" + r2.at("id").as_string() + "\"") != std::string::npos);
+    // Far-away mark keeps both.
+    sf::Json m3 = m1;
+    m3.set("x", sf::Json(2.5));
+    sf::Json r3 = scene.mark_surface(m3);
+    CHECK(r3.at("replaced_ids").items().empty());
+    CHECK(scene.list_surfaces().at("surfaces").items().size() == 2);
+  }
+  // Scene: resting controller moved slightly replaces its earlier passive surface; a resting
+  // controller near a manual surface creates nothing.
+  {
+    std::filesystem::remove_all(cfg);
+    auto backend2 = sf::make_mock_backend();
+    CHECK(backend2->init(&err));
+    sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+    left.trigger_value = 1.f;
+    left.trigger = true;
+    sf::mock_set_controllers(backend2.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+    sf::Scene scene(backend2.get());
+    for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    const std::string first_id = listed.at("surfaces").items()[0].at("id").as_string();
+    // Lift, move 5 cm (outside nothing: still overlapping), set down again.
+    sf::mock_set_controllers(backend2.get(), {left, resting_hand("right", {0.65f, 1.3f, -0.7f})});
+    for (int i = 0; i < 3; ++i) scene.tick(0.1f);
+    sf::mock_set_controllers(backend2.get(), {left, resting_hand("right", {0.65f, 0.85f, -0.7f})});
+    for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+    listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("id").as_string() != first_id);
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - 0.65) < 1e-3);
+
+    // Second controller rests on the same desk -> replaces, not duplicates.
+    sf::ControllerSample right_up = resting_hand("right", {0.65f, 1.3f, -0.7f});
+    right_up.trigger_value = 1.f;  // squeezed: not a resting candidate
+    sf::mock_set_controllers(backend2.get(), {resting_hand("left", {0.3f, 0.85f, -0.7f}), right_up});
+    for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+    listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("name").as_string() == "resting-left");
+
+    // Manual surface elsewhere; resting next to it is suppressed and manual survives.
+    sf::Json mm = sf::Json::object();
+    mm.set("name", sf::Json("manual"));
+    mm.set("x", sf::Json(-0.6));
+    mm.set("y", sf::Json(0.835));
+    mm.set("z", sf::Json(-0.3));
+    mm.set("show_outline", sf::Json(false));
+    sf::Json manual = scene.mark_surface(mm);
+    const size_t before = scene.list_surfaces().at("surfaces").items().size();
+    sf::ControllerSample left_up = resting_hand("left", {0.3f, 1.3f, -0.7f});
+    left_up.trigger_value = 1.f;  // squeezed: not a resting candidate
+    sf::mock_set_controllers(backend2.get(), {left_up,
+                                              resting_hand("right", {-0.55f, 0.85f, -0.3f})});
+    for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+    listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == before);
+    bool manual_present = false;
+    for (const auto& s : listed.at("surfaces").items()) {
+      if (s.at("id").as_string() == manual.at("id").as_string()) manual_present = true;
+    }
+    CHECK(manual_present);
+    backend2->shutdown();
+  }
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_surface_outline_persist() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-sticky-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 1.3f, -0.7f})});
+  sf::Scene scene(backend.get());
+  sf::Json m = sf::Json::object();
+  m.set("name", sf::Json("desk"));
+  m.set("x", sf::Json(0.0));
+  m.set("y", sf::Json(0.835));
+  m.set("z", sf::Json(-0.6));
+  sf::Json made = scene.mark_surface(m);
+  const std::string id = made.at("id").as_string();
+  // Default: fades away after a few seconds.
+  for (int i = 0; i < 60; ++i) scene.tick(0.1f);
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  sf::Json show = sf::Json::object();
+  show.set("surface_id", sf::Json(id));
+  show.set("persist", sf::Json(true));
+  sf::Json shown = scene.show_surface_outline_for(show);
+  CHECK(shown.at("ok").as_bool());
+  CHECK(shown.at("outline_visible").as_bool());
+  CHECK(shown.at("outline_persist").as_bool());
+  for (int i = 0; i < 100; ++i) scene.tick(0.1f);
+  CHECK(scene.list_surfaces().at("outline_visible").as_bool());
+  CHECK(scene.list_surfaces().at("outline_persist").as_bool());
+  // Showing again without persist restores auto-fade.
+  sf::Json plain = sf::Json::object();
+  plain.set("surface_id", sf::Json(id));
+  sf::Json again = scene.show_surface_outline_for(plain);
+  CHECK(again.at("outline_visible").as_bool());
+  CHECK(!again.at("outline_persist").as_bool(true));
+  for (int i = 0; i < 60; ++i) scene.tick(0.1f);
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  // persist + visible=false hides.
+  scene.show_surface_outline_for(show);
+  sf::Json hide = sf::Json::object();
+  hide.set("surface_id", sf::Json(id));
+  hide.set("visible", sf::Json(false));
+  CHECK(!scene.show_surface_outline_for(hide).at("outline_visible").as_bool(true));
+  CHECK(!scene.list_surfaces().at("outline_persist").as_bool(true));
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -4296,6 +4520,8 @@ int main() {
   test_resting_surface_detection();
   test_mark_surface_outline_flag();
   test_passive_surfaces_session_only_and_capped();
+  test_surface_proximity_override();
+  test_surface_outline_persist();
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();

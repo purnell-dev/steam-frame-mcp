@@ -10,6 +10,15 @@ from pathlib import Path
 from typing import Any
 
 
+def _mock_surfaces_near(a: dict, b: dict, margin: float = 0.15, height_tol: float = 0.10) -> bool:
+    """Axis-aligned approximation of the daemon's yaw-aware footprint proximity check."""
+    if abs(float(a["y"]) - float(b["y"])) > height_tol:
+        return False
+    gap_x = abs(float(a["x"]) - float(b["x"])) - (float(a["width_m"]) + float(b["width_m"])) / 2.0
+    gap_z = abs(float(a["z"]) - float(b["z"])) - (float(a["depth_m"]) + float(b["depth_m"])) / 2.0
+    return max(gap_x, 0.0) ** 2 + max(gap_z, 0.0) ** 2 <= margin * margin + 1e-9
+
+
 class MockDaemon:
     def __init__(self, socket_path: str) -> None:
         self.socket_path = socket_path
@@ -725,14 +734,23 @@ class MockDaemon:
                 "yaw_rad": float(params.get("yaw_rad", 0.0)),
                 "source": "manual",
             }
+            # Newest wins: replace surfaces whose footprint is within 0.15 m at a similar height.
+            replaced = [
+                sid for sid, other in self.surfaces.items() if _mock_surfaces_near(surface, other)
+            ]
+            for sid in replaced:
+                self.surfaces.pop(sid, None)
             self.surfaces[surface_id] = surface
             if bool(params.get("show_outline", True)):
                 self.outline_surface_id = surface_id
+            elif self.outline_surface_id in replaced:
+                self.outline_surface_id = ""
             result = {
                 "ok": True,
                 "id": surface_id,
                 "surface": surface,
                 "hand": params.get("hand", "auto"),
+                "replaced_ids": replaced,
                 "outline_visible": self.outline_surface_id == surface_id,
             }
         elif method == "remove_surface":
@@ -748,6 +766,8 @@ class MockDaemon:
                 "surfaces": list(self.surfaces.values()),
                 "outline_visible": bool(self.outline_surface_id),
                 "outline_surface_id": self.outline_surface_id,
+                "outline_persist": bool(self.outline_surface_id)
+                and getattr(self, "outline_persist", False),
             }
         elif method == "show_surface_outline":
             surface_id = str(params.get("surface_id") or params.get("id") or "")
@@ -758,13 +778,16 @@ class MockDaemon:
             else:
                 if bool(params.get("visible", True)):
                     self.outline_surface_id = surface_id
+                    self.outline_persist = bool(params.get("persist", params.get("sticky", False)))
                 elif self.outline_surface_id == surface_id:
                     self.outline_surface_id = ""
+                    self.outline_persist = False
                 result = {
                     "ok": True,
                     "id": surface_id,
                     "outline_visible": self.outline_surface_id == surface_id,
                     "outline_surface_id": self.outline_surface_id,
+                    "outline_persist": bool(self.outline_surface_id) and self.outline_persist,
                 }
         elif method == "apply_impulse":
             object_id = str(params.get("object_id") or params.get("id") or "")

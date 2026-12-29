@@ -908,9 +908,11 @@ def mark_surface(
 ) -> dict[str, Any]:
     """Register a horizontal tabletop surface at the pointing controller.
 
-    Shows the wireframe outline and 4 draggable corner handles unless
-    show_outline is false. Surfaces found by passive resting-controller
-    detection are registered silently without any outline.
+    Shows the outline and 4 draggable corner handles unless show_outline is
+    false. Newest wins: existing surfaces whose footprint is within about 15 cm
+    of the new one at a similar height are replaced, and their ids are returned
+    in replaced_ids. Surfaces found by passive resting-controller detection are
+    registered silently without any outline.
     """
     return tools.mark_surface(
         name,
@@ -923,11 +925,15 @@ def mark_surface(
 
 
 @mcp.tool
-def show_surface_outline(surface_id: str = "", visible: bool = True) -> dict[str, Any]:
-    """Show (or hide with visible=false) the wireframe outline and 4 draggable corner
+def show_surface_outline(
+    surface_id: str = "", visible: bool = True, persist: bool = False
+) -> dict[str, Any]:
+    """Show (or hide with visible=false) the outline and 4 draggable corner
     handles for a registered surface, e.g. one found silently by resting detection.
-    Defaults to the most recently registered surface when surface_id is empty."""
-    return tools.show_surface_outline(surface_id, visible=visible)
+    Defaults to the most recently registered surface when surface_id is empty.
+    The outline auto-fades after a few seconds unless persist=true, which keeps it
+    visible until it is hidden with visible=false."""
+    return tools.show_surface_outline(surface_id, visible=visible, persist=persist)
 
 
 @mcp.tool

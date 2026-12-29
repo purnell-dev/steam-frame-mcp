@@ -75,7 +75,7 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
   - Squeeze **grip** or **trigger** near any physics-enabled model to grab it, carry it smoothly with the controller pose, and release to throw it with smoothed controller velocity and haptic feedback on grab/release.
   - HMD/controller-anchored models (`anchor="hmd"` / `"hmd_lazy"` / `"left_controller"` / `"right_controller"`) are parented in the SceneGraph (`parent-path`) so `vrcompositor` tracks them at display rate. Grabbing one detaches it to `anchor="world"` at its current world pose. Physics is rejected on non-world anchors.
 - **Tabletop Surfaces (Manual + Passive Resting Detection):**
-  - Explicit `mark_surface` registers a persisted horizontal tabletop surface with optional wireframe outline and 4 draggable corner handles.
+  - Explicit `mark_surface` registers a persisted horizontal tabletop surface with optional outline and 4 draggable corner handles. Newest wins: a new surface (manual or resting) replaces surfaces within ~15 cm of its footprint at a similar height, except a passive resting surface never removes a manual one.
   - Passive resting-controller detection silently registers temporary, session-only surfaces (never written to disk, capped automatically) with no unrequested visual clutter.
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
@@ -165,8 +165,8 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
 ### Tabletop Surfaces
 | Tool | Description |
 | --- | --- |
-| `mark_surface` | Register a persisted horizontal tabletop surface at the pointing controller (optional wireframe outline + draggable corner handles). |
-| `show_surface_outline` | Show or hide the wireframe outline and draggable corner handles for a registered surface. |
+| `mark_surface` | Register a persisted horizontal tabletop surface at the pointing controller (optional outline + draggable corner handles). Newest wins: nearby surfaces within ~15 cm of its footprint at a similar height are replaced and listed in `replaced_ids`. |
+| `show_surface_outline` | Show or hide the outline and draggable corner handles for a registered surface. `persist=true` keeps it visible until hidden (otherwise it auto-fades after a few seconds). |
 | `list_surfaces` | List all active (persisted and session-only) tabletop surfaces. |
 | `remove_surface` | Remove a registered surface by `surface_id`. |
 
