@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace sf {
 namespace {
@@ -68,6 +69,71 @@ Vec3 surface_center_from_controller(Vec3 controller_pos, float y_offset_m) {
 
 float surface_yaw_from_sample(const RestingSample& hand) {
   return yaw_from_forward(hand.direction);
+}
+
+namespace {
+
+struct Obb2 {
+  float cx, cz, hx, hz;
+  float xx, xz;  // local +X axis in world XZ
+  float zx, zz;  // local +Z axis in world XZ
+};
+
+Obb2 obb_of(const Surface& s) {
+  const float c = std::cos(s.yaw_rad);
+  const float sn = std::sin(s.yaw_rad);
+  return {s.center.x, s.center.z, s.width_m * 0.5f, s.depth_m * 0.5f, c, sn, -sn, c};
+}
+
+bool obb_intersects(const Obb2& a, const Obb2& b) {
+  const float dx = b.cx - a.cx;
+  const float dz = b.cz - a.cz;
+  const float axes[4][2] = {{a.xx, a.xz}, {a.zx, a.zz}, {b.xx, b.xz}, {b.zx, b.zz}};
+  for (const auto& ax : axes) {
+    const float ra = a.hx * std::fabs(a.xx * ax[0] + a.xz * ax[1]) +
+                     a.hz * std::fabs(a.zx * ax[0] + a.zz * ax[1]);
+    const float rb = b.hx * std::fabs(b.xx * ax[0] + b.xz * ax[1]) +
+                     b.hz * std::fabs(b.zx * ax[0] + b.zz * ax[1]);
+    if (std::fabs(dx * ax[0] + dz * ax[1]) > ra + rb + 1e-5f) return false;
+  }
+  return true;
+}
+
+float point_rect_distance(float px, float pz, float ax, float az, float bx, float bz) {
+  const float vx = bx - ax, vz = bz - az;
+  const float len2 = vx * vx + vz * vz;
+  float t = len2 > 1e-12f ? ((px - ax) * vx + (pz - az) * vz) / len2 : 0.f;
+  t = std::max(0.f, std::min(1.f, t));
+  const float qx = ax + vx * t, qz = az + vz * t;
+  return std::sqrt((px - qx) * (px - qx) + (pz - qz) * (pz - qz));
+}
+
+float corners_to_edges(const Vec3 ca[4], const Vec3 cb[4]) {
+  float best = 1e9f;
+  for (int i = 0; i < 4; ++i) {
+    for (int e = 0; e < 4; ++e) {
+      const Vec3& p = cb[e];
+      const Vec3& q = cb[(e + 1) % 4];
+      best = std::min(best, point_rect_distance(ca[i].x, ca[i].z, p.x, p.z, q.x, q.z));
+    }
+  }
+  return best;
+}
+
+}  // namespace
+
+float surface_footprint_distance(const Surface& a, const Surface& b) {
+  if (obb_intersects(obb_of(a), obb_of(b))) return 0.f;
+  Vec3 ca[4];
+  Vec3 cb[4];
+  surface_corners(a, ca);
+  surface_corners(b, cb);
+  return std::min(corners_to_edges(ca, cb), corners_to_edges(cb, ca));
+}
+
+bool surfaces_near(const Surface& a, const Surface& b, float margin_m, float height_tol_m) {
+  if (std::fabs(a.center.y - b.center.y) > height_tol_m) return false;
+  return surface_footprint_distance(a, b) <= margin_m + 1e-5f;
 }
 
 Vec3 surface_local_xz(const Surface& s, Vec3 world) {
@@ -221,6 +287,34 @@ Surface SurfaceRegistry::add(Surface s) {
   }
   surfaces_.push_back(s);
   return surfaces_.back();
+}
+
+std::vector<std::string> SurfaceRegistry::nearby_ids(const Surface& s) const {
+  std::vector<std::string> ids;
+  for (const auto& other : surfaces_) {
+    if (!s.id.empty() && other.id == s.id) continue;
+    if (surfaces_near(s, other)) ids.push_back(other.id);
+  }
+  return ids;
+}
+
+SurfaceOverrideResult SurfaceRegistry::add_overriding(Surface s, bool manual) {
+  SurfaceOverrideResult out;
+  const auto near = nearby_ids(s);
+  if (!manual) {
+    for (const auto& id : near) {
+      const Surface* other = find(id);
+      if (other && !surface_is_passive(*other)) {
+        out.skipped = true;
+        return out;
+      }
+    }
+  }
+  for (const auto& id : near) {
+    if (remove(id)) out.replaced_ids.push_back(id);
+  }
+  out.surface = add(std::move(s));
+  return out;
 }
 
 bool SurfaceRegistry::remove(const std::string& id) {
