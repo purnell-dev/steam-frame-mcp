@@ -116,6 +116,8 @@ def inflight_label(name: str, arguments: dict[str, Any] | None) -> str:
         label = _with_target("Launching", _command_name(args.get("command")))
         if label == "Launching":
             label = "Launching app"
+    elif name == "toggle_arcturus_vision":
+        label = "Switching Arcturus Vision"
     elif name == "performance_mode":
         label = (
             "Setting performance mode"

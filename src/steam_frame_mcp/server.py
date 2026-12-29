@@ -46,6 +46,16 @@ def get_battery_status() -> dict[str, Any]:
 
 
 @mcp.tool
+def toggle_arcturus_vision(enabled: bool | None = None) -> dict[str, Any]:
+    """Switch Arcturus Vision between color passthrough (default, enabled=False)
+    and night vision / black-and-white IR camera mode (enabled=True). Omit
+    enabled to toggle. Returns the new state as enabled and mode. Uses the
+    Camera Switch app's own set-color-passthrough action; like a manual switch
+    in its UI, it pauses Auto night vision for 2 hours."""
+    return tools.toggle_arcturus_vision(enabled=enabled)
+
+
+@mcp.tool
 def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
     """Get or set Steam Frame's native Playtime / Performance profile.
 
