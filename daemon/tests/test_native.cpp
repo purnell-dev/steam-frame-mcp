@@ -4587,9 +4587,14 @@ static void test_c3_outline_yaw_consistency() {
     const sf::Model3D* fill = outline_piece(scene, pre + "fill");
     const sf::Vec3 n = sf::quat_rotate(fill->rotation, {0.f, 0.f, -1.f});
     CHECK(n.y > 0.99f);
-    // One flat square slab per corner, centered exactly on the corner.
+    // Bars are straight cubes with no round end-cap cylinders.
+    CHECK(outline_piece(scene, pre + "bna") == nullptr);
+    CHECK(outline_piece(scene, pre + "bnb") == nullptr);
+    CHECK(outline_piece(scene, pre + "bfa") == nullptr);
+    CHECK(outline_piece(scene, pre + "bfb") == nullptr);
+    // One flat 4x4 cm square slab tucked inside each corner, flush with both edges.
     sf::Vec3 corners[4];
-    sf::surface_corners(s, corners);
+    sf::surface_corner_handle_centers(s, corners);
     for (int i = 0; i < 4; ++i) {
       const sf::Model3D* k = outline_piece(scene, pre + "k" + std::to_string(i));
       CHECK(k);
