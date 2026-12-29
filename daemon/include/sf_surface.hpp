@@ -16,6 +16,12 @@ constexpr float kRestingMinY = 0.35f;
 constexpr float kRestingMaxY = 1.45f;
 constexpr float kRestingMinHmdXZ = 0.35f;
 constexpr float kRestingTriggerMax = 0.25f;
+// Once a hand has fired, the latch holds until the controller genuinely leaves:
+// displaced from the fired position by more than this, trigger/grip pressed, or
+// tracking lost for longer than kRestingLostGraceS. Per-frame jitter never re-arms it.
+constexpr float kRestingRearmMoveM = 0.05f;
+constexpr float kRestingLostGraceS = 0.5f;
+constexpr float kRestingGripMax = 0.6f;
 constexpr float kControllerShellOffsetM = 0.035f;
 constexpr float kDefaultSurfaceWidthM = 0.80f;
 constexpr float kDefaultSurfaceDepthM = 0.50f;
@@ -70,6 +76,8 @@ struct RestingSample {
   Quat orientation{};
   Vec3 direction{0.f, 0.f, -1.f};
   float trigger_value = 0.f;
+  float grip_value = 0.f;
+  bool grip = false;
 };
 
 struct RestingHandState {
@@ -78,6 +86,8 @@ struct RestingHandState {
   Quat orientation{};
   float still_s = 0.f;
   bool fired = false;
+  Vec3 fired_position;   // where the hand was when it fired
+  float lost_s = 0.f;    // time since tracking was lost while fired
 };
 
 struct SurfaceVisualizer {

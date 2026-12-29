@@ -18,6 +18,7 @@ Json jnum(float v) { return Json(static_cast<double>(v)); }
 bool resting_candidate(const RestingSample& hand, Vec3 hmd_pos) {
   if (!hand.connected || !hand.valid) return false;
   if (hand.trigger_value >= kRestingTriggerMax) return false;
+  if (hand.grip || hand.grip_value >= kRestingGripMax) return false;
   if (hand.position.y < kRestingMinY || hand.position.y > kRestingMaxY) return false;
   const float dx = hand.position.x - hmd_pos.x;
   const float dz = hand.position.z - hmd_pos.z;
@@ -25,13 +26,41 @@ bool resting_candidate(const RestingSample& hand, Vec3 hmd_pos) {
   return xz >= kRestingMinHmdXZ;
 }
 
+namespace {
+
+void resting_rearm(RestingHandState* state) {
+  state->fired = false;
+  state->still_s = 0.f;
+  state->lost_s = 0.f;
+}
+
+}  // namespace
+
 void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd_pos, float dt,
                     bool* should_register) {
   if (should_register) *should_register = false;
   if (!state || dt <= 0.f) return;
+  if (state->fired) {
+    // Latched: a stationary controller fires exactly once. Tracking jitter, brief
+    // tracking dropouts, or small shifts do not re-arm it.
+    if (!hand.connected || !hand.valid) {
+      state->lost_s += dt;
+      if (state->lost_s > kRestingLostGraceS) resting_rearm(state);
+      return;
+    }
+    state->lost_s = 0.f;
+    const bool pressed = hand.trigger_value >= kRestingTriggerMax || hand.grip ||
+                         hand.grip_value >= kRestingGripMax;
+    if (pressed || length(hand.position - state->fired_position) > kRestingRearmMoveM) {
+      resting_rearm(state);
+    }
+    state->has_pose = true;
+    state->position = hand.position;
+    state->orientation = hand.orientation;
+    return;
+  }
   if (!resting_candidate(hand, hmd_pos)) {
     state->still_s = 0.f;
-    state->fired = false;
     state->has_pose = hand.valid && hand.connected;
     if (state->has_pose) {
       state->position = hand.position;
@@ -44,7 +73,6 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
     state->position = hand.position;
     state->orientation = hand.orientation;
     state->still_s = 0.f;
-    state->fired = false;
     return;
   }
   const float lin = length(hand.position - state->position) / dt;
@@ -53,13 +81,14 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
   state->orientation = hand.orientation;
   if (lin < kRestingLinearSpeedMps && ang < kRestingAngularSpeedRad) {
     state->still_s += dt;
-    if (state->still_s >= kRestingHoldS && !state->fired) {
+    if (state->still_s >= kRestingHoldS) {
       if (should_register) *should_register = true;
       state->fired = true;
+      state->fired_position = hand.position;
+      state->lost_s = 0.f;
     }
   } else {
     state->still_s = 0.f;
-    state->fired = false;
   }
 }
 
@@ -528,6 +557,8 @@ RestingSample sample_from_controller(const ControllerSample& c) {
   s.orientation = c.pose.orientation;
   s.direction = c.direction;
   s.trigger_value = c.trigger_value;
+  s.grip_value = c.grip_value;
+  s.grip = c.grip;
   return s;
 }
 

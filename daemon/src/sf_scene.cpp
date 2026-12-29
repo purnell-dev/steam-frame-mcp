@@ -2227,6 +2227,8 @@ void Scene::tick_resting(float dt, const PoseSample& hmd,
     bool should = false;
     resting_update(states[i], sample, hmd_pos, dt, &should);
     if (!should) continue;
+    // Never replace the surface whose outline handle is being dragged.
+    if (outline_.dragging) continue;
     Vec3 table = surface_center_from_controller(sample.position);
     Surface s;
     s.name = std::string("resting-") + roles[i];

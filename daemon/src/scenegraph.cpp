@@ -360,17 +360,43 @@ Json SceneGraphManager::rendermodel_node(const Model3D& model) const {
 
 Json SceneGraphManager::visual_node(const Model3D& model) const {
   Json rm = rendermodel_node(model);
-  if (model.color.empty()) return rm;
-  Json props = Json::object();
-  props.set("sgid", Json(model.tint_sgid));
-  props.set("color", Json(model.color));
-  Json children = Json::array();
-  children.push(std::move(rm));
-  Json node = Json::object();
-  node.set("type", Json("tint"));
-  node.set("properties", std::move(props));
-  node.set("children", std::move(children));
-  return node;
+  Json visual = rm;
+  if (!model.color.empty()) {
+    Json props = Json::object();
+    props.set("sgid", Json(model.tint_sgid));
+    props.set("color", Json(model.color));
+    Json children = Json::array();
+    children.push(std::move(rm));
+    Json node = Json::object();
+    node.set("type", Json("tint"));
+    node.set("properties", std::move(props));
+    node.set("children", std::move(children));
+    visual = std::move(node);
+  }
+  if (model.opacity_sgid == 0) return visual;
+  Json oprops = Json::object();
+  oprops.set("sgid", Json(model.opacity_sgid));
+  oprops.set("opacity", jnum(model.opacity));
+  Json ochildren = Json::array();
+  ochildren.push(std::move(visual));
+  Json onode = Json::object();
+  onode.set("type", Json("opacity"));
+  onode.set("properties", std::move(oprops));
+  onode.set("children", std::move(ochildren));
+  return onode;
+}
+
+void SceneGraphManager::ensure_opacity_sgid(Model3D* model) {
+  if (!model) return;
+  // SteamVR's rendermodel "opacity" property does not blend a tinted model (a
+  // tinted unit_square fill renders fully opaque), but an "opacity" group node
+  // multiplies the alpha of everything under it. Wrap translucent models in one.
+  if (model->opacity < 0.999f) {
+    if (model->opacity_sgid == 0) model->opacity_sgid = next_sgid_++;
+  } else if (model->opacity_sgid != 0) {
+    pending_retired_.push_back(model->opacity_sgid);
+    model->opacity_sgid = 0;
+  }
 }
 
 bool SceneGraphManager::model_uses_elastic(const Model3D& model) const {
@@ -510,6 +536,7 @@ bool SceneGraphManager::publish(std::string* error) {
   for (auto& model : models_) {
     ensure_elastic_sgid(&model);
     ensure_tint_sgid(&model);
+    ensure_opacity_sgid(&model);
   }
   last_retired_ = pending_retired_;
   Json payload = build_payload(pending_retired_);
@@ -532,6 +559,7 @@ void SceneGraphManager::retire_model_sgids(const Model3D& model) {
   if (model.elastic_sgid) pending_retired_.push_back(model.elastic_sgid);
   if (model.transform_sgid) pending_retired_.push_back(model.transform_sgid);
   if (model.tint_sgid) pending_retired_.push_back(model.tint_sgid);
+  if (model.opacity_sgid) pending_retired_.push_back(model.opacity_sgid);
   if (model.rendermodel_sgid) pending_retired_.push_back(model.rendermodel_sgid);
 }
 
@@ -728,10 +756,12 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
     *existing = model;
     ensure_elastic_sgid(existing);
     ensure_tint_sgid(existing);
+    ensure_opacity_sgid(existing);
   } else {
     models_.push_back(model);
     ensure_elastic_sgid(&models_.back());
     ensure_tint_sgid(&models_.back());
+    ensure_opacity_sgid(&models_.back());
   }
 
   std::string err;
