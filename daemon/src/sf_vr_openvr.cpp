@@ -625,10 +625,14 @@ class OpenVrBackend : public VrBackend {
     if (handle == vr::k_ulOverlayHandleInvalid) return false;
     vr::VROverlay()->SetOverlayInputMethod(
         handle, interactive ? vr::VROverlayInputMethod_Mouse : vr::VROverlayInputMethod_None);
-    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_VisibleInDashboard, true);
-    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_HideLaserIntersection, !interactive);
-    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_MultiCursor, interactive);
-    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_NoBackside, true);
+    vr::VROverlay()->SetOverlayFlag(
+        handle, static_cast<vr::VROverlayFlags>(kOverlayFlagVisibleInDashboard), true);
+    vr::VROverlay()->SetOverlayFlag(
+        handle, static_cast<vr::VROverlayFlags>(kOverlayFlagHideLaserIntersection), !interactive);
+    vr::VROverlay()->SetOverlayFlag(
+        handle, static_cast<vr::VROverlayFlags>(kOverlayFlagMultiCursor), interactive);
+    vr::VROverlay()->SetOverlayFlag(
+        handle, static_cast<vr::VROverlayFlags>(kOverlayFlagNoBackside), true);
     return true;
   }
 
@@ -652,7 +656,7 @@ class OpenVrBackend : public VrBackend {
       } else if (ev.eventType == vr::VREvent_MouseButtonUp) {
         m.up = true;
         out.push_back(std::move(m));
-      } else if (ev.eventType == vr::VREvent_MouseLeave) {
+      } else if (ev.eventType == kVrEventMouseLeave) {
         m.focus_leave = true;
         out.push_back(std::move(m));
       }
