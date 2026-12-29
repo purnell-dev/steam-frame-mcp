@@ -69,6 +69,7 @@ Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
   surfaces_.load_default();
+  sync_surface_colors();
   cached_chaperone(nullptr, true);
 }
 
@@ -1712,45 +1713,172 @@ bool stock_rendermodel_present(const char* name) {
 
 }  // namespace
 
-void Scene::show_surface_outline(const Surface& surface, float fade_after_s) {
-  // Handing the outline to another surface: drop the previous surface's pieces so
-  // no stale outline is left behind (ids embed the surface id).
-  if (!outline_.surface_id.empty() && outline_.surface_id != surface.id) {
-    scenegraph_.remove_helpers_with_prefix("__sf_outline_");
-  }
-  outline_.surface_id = surface.id;
-  outline_.visible = true;
-  outline_.sticky = false;
-  outline_.dragging = false;
-  outline_.drag_corner = -1;
-  outline_.hover_handle = -1;
-  outline_.age_s = 0.f;
-  outline_.fade_after_s = fade_after_s;
-  outline_.opacity = 0.55f;
-  upsert_outline_models(surface, outline_.opacity);
-}
-
-void Scene::hide_surface_outline() {
-  if (outline_.surface_id.empty() && !outline_.visible) return;
-  scenegraph_.remove_helpers_with_prefix("__sf_outline_");
-  outline_ = SurfaceVisualizer{};
-}
-
 namespace {
+
+constexpr const char* kSurfaceInputOverlayKey = "steam.frame.mcp.surface.input";
 
 // Quaternion for a rotation about +Y by the surface yaw convention
 // (rotate_yaw: x' = x cos - z sin), i.e. a right-handed Y rotation by -yaw.
 Quat quat_surface_yaw(float yaw_rad) { return quat_from_euler_deg(0.f, -yaw_rad * kRadToDeg, 0.f); }
 
+// Controller yaw in the surface yaw convention, gimbal-lock safe when pointing
+// steeply downward at a tabletop.
+float controller_yaw(const ControllerSample& c) {
+  const float horiz = std::sqrt(c.direction.x * c.direction.x + c.direction.z * c.direction.z);
+  if (horiz >= 0.15f) return yaw_from_forward(c.direction);
+  const Vec3 right = quat_rotate(c.pose.orientation, {1.f, 0.f, 0.f});
+  return std::atan2(right.z, right.x);
+}
+
 }  // namespace
+
+void Scene::show_surface_outline(const Surface& surface, float fade_after_s, bool explicit_show) {
+  if (surfaces_hidden_) return;
+  // Handing the outline to another surface: drop the previous surface's pieces so
+  // no stale outline is left behind (ids embed the surface id).
+  if (!outline_.surface_id.empty() && outline_.surface_id != surface.id) {
+    scenegraph_.remove_helpers_with_prefix("__sf_outline_");
+  }
+  const float clamped_fade = std::max(0.05f, fade_after_s);
+  outline_.surface_id = surface.id;
+  outline_.visible = true;
+  outline_.explicit_show = explicit_show;
+  outline_.dragging = false;
+  outline_.drag_corner = -1;
+  outline_.hover_handle = -1;
+  outline_.age_s = 0.f;
+  outline_.fade_after_s = clamped_fade;
+  outline_.base_fade_after_s = clamped_fade;
+  outline_.opacity = explicit_show ? 0.9f : 0.55f;
+  upsert_outline_models(surface, outline_.opacity);
+  sync_surface_input_overlay(&surface);
+}
+
+void Scene::hide_surface_outline() {
+  sync_surface_input_overlay(nullptr);
+  if (outline_.surface_id.empty() && !outline_.visible) return;
+  scenegraph_.remove_helpers_with_prefix("__sf_outline_");
+  outline_ = SurfaceVisualizer{};
+}
+
+void Scene::sync_surface_colors() {
+  if (surfaces_hidden_) {
+    scenegraph_.remove_helpers_with_prefix("__sf_scolor_");
+    return;
+  }
+  static const bool has_square = stock_rendermodel_present("unit_square");
+  std::vector<std::string> keep;
+  for (const auto& s : surfaces_.surfaces()) {
+    if (s.color.empty()) continue;
+    const std::string id = "__sf_scolor_" + s.id;
+    keep.push_back(id);
+    const Quat yaw_q = quat_surface_yaw(s.yaw_rad);
+    const Quat rot = has_square ? quat_mul(yaw_q, quat_from_euler_deg(90.f, 0.f, 0.f)) : yaw_q;
+    Json p = Json::object();
+    p.set("id", Json(id));
+    p.set("source", Json(has_square ? "unit_square" : "unit_cube"));
+    p.set("x", Json(s.center.x));
+    p.set("y", Json(s.center.y + 0.0006f));
+    p.set("z", Json(s.center.z));
+    Json sc = Json::array();
+    if (has_square) {
+      sc.push(Json(s.width_m * 0.5f));
+      sc.push(Json(s.depth_m * 0.5f));
+      sc.push(Json(1.f));
+    } else {
+      sc.push(Json(s.width_m));
+      sc.push(Json(0.002f));
+      sc.push(Json(s.depth_m));
+    }
+    p.set("scale", std::move(sc));
+    Json r = Json::array();
+    r.push(Json(rot.w));
+    r.push(Json(rot.x));
+    r.push(Json(rot.y));
+    r.push(Json(rot.z));
+    p.set("rotation", std::move(r));
+    p.set("color", Json(s.color));
+    p.set("solid", Json(true));
+    p.set("opacity", Json(static_cast<double>(clampf(s.color_opacity, 0.05f, 1.f))));
+    p.set("helper", Json(true));
+    scenegraph_.spawn_3d_model(p);
+  }
+  std::vector<std::string> stale;
+  for (const auto& m : scenegraph_.models()) {
+    if (m.helper && m.id.rfind("__sf_scolor_", 0) == 0 &&
+        std::find(keep.begin(), keep.end(), m.id) == keep.end()) {
+      stale.push_back(m.id);
+    }
+  }
+  for (const auto& id : stale) scenegraph_.remove_3d_model(id);
+}
+
+void Scene::sync_surface_input_overlay(const Surface* surface) {
+  const bool want = !surfaces_hidden_ && outline_.visible && surface &&
+                    backend_ && backend_->dashboard_visible();
+  if (!want) {
+    if (surface_input_overlay_visible_ && backend_) {
+      backend_->show_overlay(kSurfaceInputOverlayKey, false, nullptr);
+    }
+    surface_input_overlay_visible_ = false;
+    surface_input_have_pose_ = false;
+    surface_mouse_down_ = false;
+    surface_mouse_role_.clear();
+    return;
+  }
+  if (!surface_input_overlay_ready_) {
+    if (!backend_->create_overlay(kSurfaceInputOverlayKey, "Surface Input", 1.f, nullptr)) {
+      return;
+    }
+    backend_->set_overlay_interactive(kSurfaceInputOverlayKey, true);
+    backend_->set_overlay_alpha(kSurfaceInputOverlayKey, 1.f, nullptr);
+    surface_input_overlay_ready_ = true;
+  }
+  const float w = outline_.dragging ? 4.0f : (surface->width_m + 0.16f);
+  const float d = outline_.dragging ? 4.0f : (surface->depth_m + 0.16f);
+  const int tw = outline_.dragging ? 32 : 64;
+  const int th = outline_.dragging
+                     ? 32
+                     : std::max(16, std::min(256, static_cast<int>(std::lround(64.f * d / std::max(0.05f, w)))));
+  if (tw != surface_input_tex_w_ || th != surface_input_tex_h_) {
+    OverlayTexture tex;
+    tex.width = tw;
+    tex.height = th;
+    tex.rgba.assign(static_cast<size_t>(tw) * static_cast<size_t>(th) * 4u, 0u);
+    for (size_t i = 3; i < tex.rgba.size(); i += 4) tex.rgba[i] = 1u;  // 1/255 alpha: invisible but hit-tested
+    backend_->set_overlay_texture(kSurfaceInputOverlayKey, tex, nullptr);
+    surface_input_tex_w_ = tw;
+    surface_input_tex_h_ = th;
+  }
+  if (std::fabs(w - surface_input_width_m_) > 0.005f) {
+    backend_->set_overlay_width(kSurfaceInputOverlayKey, w, nullptr);
+    surface_input_width_m_ = w;
+  }
+  const bool pose_moved = !surface_input_have_pose_ ||
+                          length(surface->center - surface_input_center_) > 0.002f ||
+                          std::fabs(wrap_angle_rad(surface->yaw_rad - surface_input_yaw_)) > 0.005f;
+  if (pose_moved) {
+    // OpenVR overlays lie in local XY facing +Z; pitching -90 deg about X points +Z straight up (+Y).
+    const Quat q = quat_mul(quat_surface_yaw(surface->yaw_rad), quat_from_euler_deg(-90.f, 0.f, 0.f));
+    Vec3 pos = surface->center;
+    pos.y += 0.003f;
+    backend_->set_overlay_transform(kSurfaceInputOverlayKey, quat_to_mat(q, pos), nullptr);
+    surface_input_center_ = surface->center;
+    surface_input_yaw_ = surface->yaw_rad;
+    surface_input_have_pose_ = true;
+  }
+  if (!surface_input_overlay_visible_) {
+    backend_->show_overlay(kSurfaceInputOverlayKey, true, nullptr);
+    surface_input_overlay_visible_ = true;
+  }
+}
 
 void Scene::upsert_outline_models(const Surface& surface, float opacity) {
   const float yaw = surface.yaw_rad;
   const Quat yaw_q = quat_surface_yaw(yaw);
   // C3 style from SteamVR stock rendermodels (referenced by install path, never
-  // copied): unit_square fill, unit_cube strokes, unit_cylinder round caps/joins.
+  // copied): unit_square fill and unit_cube handles/bars.
   static const bool c3 = stock_rendermodel_present("unit_cube") &&
-                         stock_rendermodel_present("unit_cylinder") &&
                          stock_rendermodel_present("unit_square");
   const std::string prefix = "__sf_outline_" + surface.id + "_";
   std::vector<std::string> keep;
@@ -1826,90 +1954,52 @@ void Scene::upsert_outline_models(const Surface& surface, float opacity) {
 
   const int held = outline_.dragging ? outline_.drag_corner : -1;
   const int hover = outline_.hover_handle;
-  const bool any_hover = hover >= 0 || outline_.dragging;
-  // Brackets are #69B4FF at rest (mockup C3); bars are Steam selected cyan and
+  const bool handle_hover = (hover >= 0 && hover < kOutlineFill) || (held >= 0 && held < kOutlineFill);
+  // Corner squares and grab bars are Steam selected cyan (#43B8E7) at rest and
   // brighten to #69B4FF on hover. The held handle turns white while dragging.
-  auto handle_color = [&](int handle, bool bracket) -> const char* {
+  auto handle_color = [&](int handle) -> const char* {
     if (held == handle) return "#ffffff";
-    if (bracket) return "#69b4ff";
-    return (any_hover || hover == handle) ? "#69b4ff" : "#43b8e7";
+    return (handle_hover || hover == handle) ? "#69b4ff" : "#43b8e7";
   };
 
-  // Tinted translucent fill, Steam blue #1F83E0 at 18 % (scaled down while fading).
-  // unit_square lies in XY and faces -Z, so pitch it +90 deg about X to lie flat facing up.
-  const float fill_opacity = 0.18f * std::min(1.f, op / 0.55f);
+  // Tinted translucent fill, Steam blue #1F83E0 at 18 % at rest (brightens on
+  // hover/drag, scaled down while fading). unit_square lies in XY and faces -Z,
+  // so pitch it +90 deg about X to lie flat facing up.
+  const float fill_base = (held == kOutlineFill) ? 0.32f : (hover == kOutlineFill ? 0.26f : 0.18f);
+  const char* fill_col =
+      (held == kOutlineFill) ? "#69b4ff" : (hover == kOutlineFill ? "#43b8e7" : "#1f83e0");
+  const float fill_opacity = fill_base * std::min(1.f, op / 0.55f);
   spawn_piece("fill", "unit_square", {0.f, 0.f, 0.f}, 0.001f,
               {surface.width_m * 0.5f, surface.depth_m * 0.5f, 1.f},
-              quat_from_euler_deg(90.f, 0.f, 0.f), "#1f83e0", fill_opacity);
+              quat_from_euler_deg(90.f, 0.f, 0.f), fill_col, fill_opacity);
 
   const float hx = surface.width_m * 0.5f;
   const float hz = surface.depth_m * 0.5f;
-  const float L = std::min(kBracketLengthM, std::min(hx, hz));
-  const float rr = L / 3.f;   // corner radius of the bracket centerline
-  const float t = L / 5.f;    // stroke width
-  const float flat = 0.0025f;  // cylinder half-height scale: unit_cylinder is 2 m tall
   const float stroke_h = 0.003f;
   const float lift = 0.0025f;
-  const float cx[4] = {hx, hx, -hx, -hx};
-  const float cz[4] = {hz, -hz, -hz, hz};
-  const float sx[4] = {-1.f, -1.f, 1.f, 1.f};  // inward directions
-  const float sz[4] = {-1.f, 1.f, 1.f, -1.f};
+  const float ix = std::min(kCornerHandleSizeM * 0.5f, hx);
+  const float iz = std::min(kCornerHandleSizeM * 0.5f, hz);
+  const float px = hx - ix;
+  const float pz = hz - iz;
+  const float cx[4] = {px, px, -px, -px};
+  const float cz[4] = {pz, -pz, -pz, pz};
   const Quat ident{};
+  // One flat 4x4 cm square handle tucked inside each corner, flush with both edges.
   for (int i = 0; i < 4; ++i) {
-    const std::string b = "k" + std::to_string(i);
-    const char* col = handle_color(i, true);
-    const float arm_len = L - rr;
-    const float arm_mid = (L + rr) * 0.5f;
-    // Arm along the X edge.
-    spawn_piece(b + "ax", "unit_cube", {cx[i] + sx[i] * arm_mid, 0.f, cz[i]}, lift,
-                {arm_len, stroke_h, t}, ident, col, op);
-    // Arm along the Z edge.
-    spawn_piece(b + "az", "unit_cube", {cx[i], 0.f, cz[i] + sz[i] * arm_mid}, lift,
-                {t, stroke_h, arm_len}, ident, col, op);
-    // Round caps at the free arm ends.
-    spawn_piece(b + "cx", "unit_cylinder", {cx[i] + sx[i] * L, 0.f, cz[i]}, lift,
-                {t * 0.5f, flat, t * 0.5f}, ident, col, op);
-    spawn_piece(b + "cz", "unit_cylinder", {cx[i], 0.f, cz[i] + sz[i] * L}, lift,
-                {t * 0.5f, flat, t * 0.5f}, ident, col, op);
-    // Rounded elbow: three chords of the quarter arc.
-    const float acx = cx[i] + sx[i] * rr;
-    const float acz = cz[i] + sz[i] * rr;
-    const float ux = -sx[i];
-    const float uz = -sz[i];
-    constexpr int kSegs = 3;
-    Vec3 pts[kSegs + 1];
-    for (int k = 0; k <= kSegs; ++k) {
-      const float a = (3.14159265f * 0.5f) * static_cast<float>(k) / kSegs;
-      pts[k] = {acx + ux * rr * std::cos(a), 0.f, acz + uz * rr * std::sin(a)};
-    }
-    for (int k = 0; k < kSegs; ++k) {
-      const Vec3 d = pts[k + 1] - pts[k];
-      const float len = std::sqrt(d.x * d.x + d.z * d.z) + t * 0.35f;
-      const float local_yaw = std::atan2(d.z, d.x);
-      spawn_piece(b + "r" + std::to_string(k), "unit_cube", (pts[k] + pts[k + 1]) * 0.5f, lift,
-                  {len, stroke_h, t}, quat_surface_yaw(local_yaw), col, op);
-    }
-    // Round the joints between arc chords.
-    for (int k = 1; k < kSegs; ++k) {
-      spawn_piece(b + "j" + std::to_string(k), "unit_cylinder", pts[k], lift,
-                  {t * 0.5f, flat, t * 0.5f}, ident, col, op);
-    }
+    spawn_piece("k" + std::to_string(i), "unit_cube", {cx[i], 0.f, cz[i]}, lift,
+                {kCornerHandleSizeM, stroke_h, kCornerHandleSizeM}, ident, handle_color(i), op);
   }
 
+  // Straight mid-span grab bars on the near (+Z) and far (-Z) edges (no round end-caps).
   const float bar_len = surface_bar_length(surface);
   const float bar_t = kGrabBarThicknessM * (bar_len / kGrabBarLengthM);
   for (int b = 0; b < 2; ++b) {
     const int handle = kOutlineNearBar + b;
-    const char* col = handle_color(handle, false);
+    const char* col = handle_color(handle);
     const float z = (b == 0 ? 1.f : -1.f) * hz;
     const std::string id = b == 0 ? "bn" : "bf";
     spawn_piece(id, "unit_cube", {0.f, 0.f, z}, lift,
-                {std::max(0.005f, bar_len - bar_t), stroke_h, bar_t}, ident, col, op);
-    for (int e = 0; e < 2; ++e) {
-      const float x = (e == 0 ? -1.f : 1.f) * (bar_len - bar_t) * 0.5f;
-      spawn_piece(id + (e == 0 ? "a" : "b"), "unit_cylinder", {x, 0.f, z}, lift,
-                  {bar_t * 0.5f, flat, bar_t * 0.5f}, ident, col, op);
-    }
+                {std::max(0.005f, bar_len), stroke_h, bar_t}, ident, col, op);
   }
   drop_stale();
 }
@@ -1966,7 +2056,8 @@ Json Scene::list_surfaces() const {
   r.set("surfaces", surfaces_.to_json());
   r.set("outline_visible", Json(outline_.visible));
   r.set("outline_surface_id", Json(outline_.surface_id));
-  r.set("outline_persist", Json(outline_.visible && outline_.sticky));
+  r.set("outline_fade_after_s", Json(static_cast<double>(outline_.visible ? outline_.fade_after_s : 0.f)));
+  r.set("surfaces_hidden", Json(surfaces_hidden_));
   return r;
 }
 
@@ -1974,7 +2065,13 @@ Json Scene::show_surface_outline_for(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
   std::string id = params.at("surface_id").as_string(params.at("id").as_string());
   const bool visible = params.at("visible").as_bool(true);
-  const bool sticky = params.at("persist").as_bool(params.at("sticky").as_bool(false));
+  // All outlines auto-fade (even if legacy persist=true is passed). Only
+  // set_surface_color keeps a surface visible indefinitely.
+  float fade_after_s = kOutlineFadeExplicitDefaultS;
+  if (params.has("fade_after_s") && params.at("fade_after_s").is_number()) {
+    const float req = static_cast<float>(params.at("fade_after_s").as_number(kOutlineFadeExplicitDefaultS));
+    if (req > 0.f) fade_after_s = req;
+  }
   Json r = Json::object();
   if (id.empty() && !surfaces_.surfaces().empty()) id = surfaces_.surfaces().back().id;
   Surface* surface = id.empty() ? nullptr : surfaces_.find(id);
@@ -1983,14 +2080,12 @@ Json Scene::show_surface_outline_for(const Json& params) {
     r.set("id", Json(id));
     r.set("error", Json(id.empty() ? "no surfaces registered" : "unknown surface id"));
     r.set("outline_visible", Json(outline_.visible));
+    r.set("surfaces_hidden", Json(surfaces_hidden_));
     return r;
   }
   if (visible) {
-    show_surface_outline(*surface, kOutlineFadeUntouchedS);
-    if (sticky) {
-      outline_.sticky = true;
-      outline_.opacity = 0.9f;
-      upsert_outline_models(*surface, outline_.opacity);
+    if (!surfaces_hidden_) {
+      show_surface_outline(*surface, fade_after_s, /*explicit_show=*/true);
     }
   } else if (outline_.surface_id == id) {
     hide_surface_outline();
@@ -1999,7 +2094,74 @@ Json Scene::show_surface_outline_for(const Json& params) {
   r.set("id", Json(id));
   r.set("outline_visible", Json(outline_.visible && outline_.surface_id == id));
   r.set("outline_surface_id", Json(outline_.surface_id));
-  r.set("outline_persist", Json(outline_.visible && outline_.sticky));
+  r.set("fade_after_s", Json(static_cast<double>(outline_.visible ? outline_.fade_after_s : fade_after_s)));
+  r.set("surfaces_hidden", Json(surfaces_hidden_));
+  return r;
+}
+
+Json Scene::set_surface_color(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  std::string id = params.at("surface_id").as_string(params.at("id").as_string());
+  Json r = Json::object();
+  if (id.empty() && !surfaces_.surfaces().empty()) id = surfaces_.surfaces().back().id;
+  Surface* surface = id.empty() ? nullptr : surfaces_.find(id);
+  if (!surface) {
+    r.set("ok", Json(false));
+    r.set("id", Json(id));
+    r.set("error", Json(id.empty() ? "no surfaces registered" : "unknown surface id"));
+    return r;
+  }
+  const bool has_color = params.has("color");
+  if (has_color) {
+    const Json& cval = params.at("color");
+    if (cval.is_null() || (cval.is_string() && cval.as_string().empty())) {
+      surface->color.clear();
+    } else if (cval.is_string()) {
+      std::string norm;
+      if (!normalize_hex_color(cval.as_string(), &norm)) {
+        r.set("ok", Json(false));
+        r.set("id", Json(id));
+        r.set("error", Json("invalid hex color (expected #rgb or #rrggbb)"));
+        return r;
+      }
+      surface->color = norm;
+    } else {
+      r.set("ok", Json(false));
+      r.set("id", Json(id));
+      r.set("error", Json("color must be a hex string or null"));
+      return r;
+    }
+  }
+  if (params.has("opacity") && params.at("opacity").is_number()) {
+    surface->color_opacity = clampf(
+        static_cast<float>(params.at("opacity").as_number(kDefaultSurfaceColorOpacity)), 0.05f, 1.f);
+  }
+  if (!surface_is_passive(*surface)) persist_surfaces();
+  sync_surface_colors();
+  r.set("ok", Json(true));
+  r.set("id", Json(surface->id));
+  r.set("color", surface->color.empty() ? Json(nullptr) : Json(surface->color));
+  r.set("color_opacity", Json(static_cast<double>(surface->color_opacity)));
+  r.set("rendered", Json(!surfaces_hidden_ && !surface->color.empty()));
+  r.set("surfaces_hidden", Json(surfaces_hidden_));
+  r.set("surface", surface_json(*surface));
+  return r;
+}
+
+Json Scene::toggle_surfaces_hidden(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (params.has("hidden") && params.at("hidden").is_bool()) {
+    surfaces_hidden_ = params.at("hidden").as_bool(false);
+  } else {
+    surfaces_hidden_ = !surfaces_hidden_;
+  }
+  if (surfaces_hidden_) {
+    hide_surface_outline();
+  }
+  sync_surface_colors();
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("surfaces_hidden", Json(surfaces_hidden_));
   return r;
 }
 
@@ -2015,6 +2177,7 @@ Json Scene::remove_surface(const Json& params) {
   const bool removed = surfaces_.remove(id);
   if (removed) persist_surfaces();
   if (outline_.surface_id == id) hide_surface_outline();
+  if (removed) sync_surface_colors();
   r.set("ok", Json(removed));
   r.set("id", Json(id));
   r.set("removed", Json(removed));
@@ -2058,9 +2221,10 @@ Json Scene::mark_surface(const Json& params) {
                  ids.c_str());
   }
   persist_surfaces();
+  sync_surface_colors();
   const bool show_outline = params.at("show_outline").as_bool(true);
-  if (show_outline) {
-    show_surface_outline(added, kOutlineFadeUntouchedS);
+  if (show_outline && !surfaces_hidden_) {
+    show_surface_outline(added, kOutlineFadeUntouchedS, /*explicit_show=*/false);
   } else if (outline_replaced) {
     hide_surface_outline();
   }
@@ -2246,10 +2410,12 @@ void Scene::tick_resting(float dt, const PoseSample& hmd,
       std::fprintf(stderr, "resting surface %s replaced nearby passive surface %s\n",
                    placed.surface.id.c_str(), id.c_str());
       if (outline_.surface_id == id) {
-        // Carry a visible outline over to the replacement.
-        const bool sticky = outline_.sticky;
-        show_surface_outline(placed.surface, kOutlineFadeUntouchedS);
-        outline_.sticky = sticky;
+        // Carry a visible outline over to the replacement unless hide-all is on.
+        if (surfaces_hidden_) {
+          hide_surface_outline();
+        } else {
+          show_surface_outline(placed.surface, outline_.base_fade_after_s, outline_.explicit_show);
+        }
       }
     }
     // Passive resting detection stays silent and session-only: register in memory,
@@ -2257,6 +2423,7 @@ void Scene::tick_resting(float dt, const PoseSample& hmd,
     for (const auto& evicted : surfaces_.cap_passive(kMaxPassiveSurfaces)) {
       if (outline_.surface_id == evicted) hide_surface_outline();
     }
+    sync_surface_colors();
   }
 }
 
@@ -2283,6 +2450,7 @@ void Scene::poll_playspace_reset() {
   for (const auto& id : removed) {
     if (outline_.surface_id == id) hide_surface_outline();
   }
+  if (!removed.empty()) sync_surface_colors();
   if (scenegraph_.has_anchored_models()) {
     const PoseSample hmd = backend_->hmd_pose();
     const auto controllers = backend_->controllers(false);
@@ -2309,22 +2477,52 @@ Vec3 outline_plane_point(const ControllerSample& c, float y) {
 }  // namespace
 
 void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controllers) {
-  if (!outline_.visible || outline_.surface_id.empty()) return;
+  if (surfaces_hidden_) {
+    hide_surface_outline();
+    return;
+  }
+  if (!outline_.visible || outline_.surface_id.empty()) {
+    sync_surface_input_overlay(nullptr);
+    return;
+  }
   Surface* surface = surfaces_.find(outline_.surface_id);
   if (!surface) {
     hide_surface_outline();
     return;
   }
+  sync_surface_input_overlay(surface);
+  if (surface_input_overlay_visible_ && backend_) {
+    for (const auto& ev : backend_->poll_overlay_mouse(kSurfaceInputOverlayKey)) {
+      if (ev.down) {
+        surface_mouse_down_ = true;
+        surface_mouse_role_ = ev.role;
+      } else if (ev.up || ev.focus_leave) {
+        surface_mouse_down_ = false;
+        surface_mouse_role_.clear();
+      }
+    }
+  }
   bool holding = false;
   for (const auto& c : controllers) {
     if (!c.connected || !c.pose.valid) continue;
-    // Grab with the trigger or the grip (same analog grip gesture as object grabs).
-    const bool grab = c.trigger_value >= 0.5f || grip_gesture_held(c.role);
+    // Grab via legacy trigger/grip when dashboard is closed, or interactive
+    // overlay mouse click when the SteamVR dashboard owns controller input.
+    const bool mouse_grab =
+        surface_mouse_down_ && (surface_mouse_role_.empty() || surface_mouse_role_ == c.role);
+    const bool grab = c.trigger_value >= 0.5f || grip_gesture_held(c.role) || mouse_grab;
     if (outline_.dragging && outline_.drag_hand == c.role) {
       if (!grab) continue;
       holding = true;
       const Vec3 plane = outline_plane_point(c, surface->center.y);
-      if (outline_.drag_corner >= kOutlineNearBar) {
+      if (outline_.drag_corner == kOutlineFill) {
+        // Fill grab: move in plane AND rotate yaw following controller yaw delta.
+        const float delta_yaw =
+            wrap_angle_rad(controller_yaw(c) - outline_.drag_start_hand_yaw);
+        surface->yaw_rad = wrap_angle_rad(outline_.drag_start_yaw + delta_yaw);
+        const Vec3 rot_off = rotate_yaw(outline_.drag_offset, delta_yaw);
+        surface->center.x = plane.x + rot_off.x;
+        surface->center.z = plane.z + rot_off.z;
+      } else if (outline_.drag_corner >= kOutlineNearBar) {
         // Grab bar: move the whole surface in its plane, keeping yaw and height.
         surface->center.x = plane.x + outline_.drag_offset.x;
         surface->center.z = plane.z + outline_.drag_offset.z;
@@ -2333,9 +2531,11 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
       }
       promote_surface(surface);
       persist_surfaces();
+      sync_surface_colors();
       outline_.age_s = 0.f;
       outline_.opacity = 1.f;
       upsert_outline_models(*surface, outline_.opacity);
+      sync_surface_input_overlay(surface);
       continue;
     }
     if (outline_.dragging || !grab) continue;
@@ -2349,39 +2549,57 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
     outline_.opacity = 1.f;
     holding = true;
     const Vec3 plane = outline_plane_point(c, surface->center.y);
-    if (hit >= kOutlineNearBar) {
+    if (hit == kOutlineFill) {
+      outline_.drag_offset = surface->center - plane;
+      outline_.drag_offset.y = 0.f;
+      outline_.drag_start_yaw = surface->yaw_rad;
+      outline_.drag_start_hand_yaw = controller_yaw(c);
+    } else if (hit >= kOutlineNearBar) {
       outline_.drag_offset = surface->center - plane;
       outline_.drag_offset.y = 0.f;
     } else {
       *surface = resize_surface_corner(*surface, hit, plane);
       promote_surface(surface);
       persist_surfaces();
+      sync_surface_colors();
     }
     upsert_outline_models(*surface, outline_.opacity);
+    sync_surface_input_overlay(surface);
   }
   if (outline_.dragging && !holding) {
     outline_.dragging = false;
     outline_.drag_corner = -1;
     outline_.drag_hand.clear();
     outline_.age_s = 0.f;
-    outline_.fade_after_s = kOutlineFadeAfterDragS;
-    outline_.opacity = outline_.sticky ? 0.9f : 1.f;
+    outline_.fade_after_s =
+        outline_.explicit_show ? outline_.base_fade_after_s : kOutlineFadeAfterDragS;
+    outline_.opacity = outline_.explicit_show ? 0.9f : 1.f;
     persist_surfaces();
+    sync_surface_colors();
     upsert_outline_models(*surface, outline_.opacity);
+    sync_surface_input_overlay(surface);
   }
   if (outline_.dragging) return;
-  // Hover feedback: brighten the grab bars while a controller points at a handle.
+  // Hover feedback: brighten handles/fill and reset the auto-fade timer while hovering.
   int hover = -1;
   for (const auto& c : controllers) {
     if (!c.connected || !c.pose.valid) continue;
     hover = pick_outline_handle(*surface, c.origin, c.direction, c.origin);
     if (hover >= 0) break;
   }
-  if (hover != outline_.hover_handle) {
-    outline_.hover_handle = hover;
-    upsert_outline_models(*surface, outline_.opacity);
+  const float rest_opacity = outline_.explicit_show ? 0.9f : 0.55f;
+  bool redraw = (hover != outline_.hover_handle);
+  outline_.hover_handle = hover;
+  if (hover >= 0) {
+    outline_.age_s = 0.f;
+    if (outline_.opacity < rest_opacity) {
+      outline_.opacity = rest_opacity;
+      redraw = true;
+    }
+    if (redraw) upsert_outline_models(*surface, outline_.opacity);
+    return;
   }
-  if (outline_.sticky) return;  // keep-visible until explicitly hidden
+  if (redraw) upsert_outline_models(*surface, outline_.opacity);
   outline_.age_s += dt;
   if (outline_.age_s < outline_.fade_after_s) return;
   const float fade_s = 0.4f;
@@ -2390,7 +2608,7 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
     hide_surface_outline();
     return;
   }
-  outline_.opacity = lerpf(0.55f, 0.02f, t);
+  outline_.opacity = lerpf(rest_opacity, 0.02f, t);
   upsert_outline_models(*surface, outline_.opacity);
 }
 
@@ -2451,7 +2669,7 @@ bool Scene::hand_is_ray_dragging(const std::string& role) const {
 }
 
 bool Scene::corner_handle_blocks_hand(const ControllerSample& c) const {
-  if (!outline_.visible || outline_.surface_id.empty()) return false;
+  if (surfaces_hidden_ || !outline_.visible || outline_.surface_id.empty()) return false;
   if (outline_.dragging && outline_.drag_hand == c.role) return true;
   const Surface* surface = surfaces_.find(outline_.surface_id);
   if (!surface) return false;

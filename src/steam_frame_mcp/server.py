@@ -949,15 +949,42 @@ def mark_surface(
 
 @mcp.tool
 def show_surface_outline(
-    surface_id: str = "", visible: bool = True, persist: bool = False
+    surface_id: str = "",
+    visible: bool = True,
+    persist: bool = False,
+    fade_after_s: float | None = None,
 ) -> dict[str, Any]:
-    """Show (or hide with visible=false) the outline for a registered surface,
-    e.g. one found silently by resting detection: rounded corner brackets resize
-    it and mid-span grab bars on the near and far edges move it (trigger or grip).
-    Defaults to the most recently registered surface when surface_id is empty.
-    The outline auto-fades after a few seconds unless persist=true, which keeps it
-    visible until it is hidden with visible=false."""
-    return tools.show_surface_outline(surface_id, visible=visible, persist=persist)
+    """Show (or hide with visible=false) the outline for a registered surface:
+    tucked-in corner squares resize it, straight mid-span grab bars move it, and
+    gripping the translucent fill moves and rotates it (works with dashboard open
+    or closed). Defaults to the most recently registered surface when surface_id
+    is empty. Outlines always auto-fade after fade_after_s seconds (default 30 s,
+    including legacy persist=true); the timer resets on hover or grab. Use
+    set_surface_color to keep a surface visible indefinitely."""
+    return tools.show_surface_outline(
+        surface_id, visible=visible, persist=persist, fade_after_s=fade_after_s
+    )
+
+
+@mcp.tool
+def set_surface_color(
+    surface_id: str,
+    color: str | None = None,
+    opacity: float | None = None,
+) -> dict[str, Any]:
+    """Opt-in persistent fill color for a registered surface (hex like '#22c55e',
+    or null/empty to clear). Persists across outline fades and, for persistent
+    surfaces, across daemon restarts. View-only when the outline is not shown."""
+    return tools.set_surface_color(surface_id, color=color, opacity=opacity)
+
+
+@mcp.tool
+def toggle_surfaces_hidden(hidden: bool | None = None) -> dict[str, Any]:
+    """Hide or unhide all surface outlines and persistent surface colors at the
+    daemon level (hidden=None toggles). While hidden, all surface handles are
+    inert and no outlines auto-show; unhiding restores persistent colors without
+    deleting surfaces or changing stored colors."""
+    return tools.toggle_surfaces_hidden(hidden=hidden)
 
 
 @mcp.tool

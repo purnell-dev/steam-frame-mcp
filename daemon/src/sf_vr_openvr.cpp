@@ -619,6 +619,47 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_interactive(const std::string& key, bool interactive) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    const vr::VROverlayHandle_t handle = lookup_overlay_handle(key);
+    if (handle == vr::k_ulOverlayHandleInvalid) return false;
+    vr::VROverlay()->SetOverlayInputMethod(
+        handle, interactive ? vr::VROverlayInputMethod_Mouse : vr::VROverlayInputMethod_None);
+    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_VisibleInDashboard, true);
+    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_HideLaserIntersection, !interactive);
+    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_MultiCursor, interactive);
+    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_NoBackside, true);
+    return true;
+  }
+
+  std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<OverlayMouseEvent> out;
+    const vr::VROverlayHandle_t handle = lookup_overlay_handle(key);
+    if (handle == vr::k_ulOverlayHandleInvalid || !vr::VROverlay()) return out;
+    vr::VREvent_t ev{};
+    for (int i = 0; i < 64 && vr::VROverlay()->PollNextOverlayEvent(handle, &ev, sizeof(ev)); ++i) {
+      OverlayMouseEvent m;
+      if (vr::VRSystem() && ev.trackedDeviceIndex != vr::k_unTrackedDeviceIndexInvalid) {
+        const auto role =
+            vr::VRSystem()->GetControllerRoleForTrackedDeviceIndex(ev.trackedDeviceIndex);
+        if (role == vr::TrackedControllerRole_LeftHand) m.role = "left";
+        else if (role == vr::TrackedControllerRole_RightHand) m.role = "right";
+      }
+      if (ev.eventType == vr::VREvent_MouseButtonDown) {
+        m.down = true;
+        out.push_back(std::move(m));
+      } else if (ev.eventType == vr::VREvent_MouseButtonUp) {
+        m.up = true;
+        out.push_back(std::move(m));
+      } else if (ev.eventType == vr::VREvent_MouseLeave) {
+        m.focus_leave = true;
+        out.push_back(std::move(m));
+      }
+    }
+    return out;
+  }
+
  private:
   struct ControllerTipCache {
     vr::TrackedDeviceIndex_t idx = vr::k_unTrackedDeviceIndexInvalid;

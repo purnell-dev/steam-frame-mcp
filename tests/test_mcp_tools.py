@@ -54,6 +54,8 @@ EXPECTED_TOOLS = {
     "remove_surface",
     "list_surfaces",
     "show_surface_outline",
+    "set_surface_color",
+    "toggle_surfaces_hidden",
     "freeze",
     "unfreeze",
     "list_frozen",

@@ -67,6 +67,8 @@ _LABELS: dict[str, str] = {
     "set_object_physics": "Setting physics",
     "mark_surface": "Marking surface",
     "show_surface_outline": "Updating surface outline",
+    "set_surface_color": "Updating surface color",
+    "toggle_surfaces_hidden": "Toggling surfaces visibility",
     "remove_surface": "Removing surface",
     "list_surfaces": "Listing surfaces",
     "clear_drawings": "Clearing drawings",

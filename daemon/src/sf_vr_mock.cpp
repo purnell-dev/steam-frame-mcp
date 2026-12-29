@@ -352,7 +352,30 @@ class MockBackend : public VrBackend {
     std::lock_guard<std::mutex> lock(mu_);
     ++stats_.overlay_destroys;
     overlays_.erase(key);
+    overlay_mouse_events_.erase(key);
     return true;
+  }
+
+  bool set_overlay_interactive(const std::string& key, bool interactive) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    if (it == overlays_.end()) return false;
+    it->second.interactive = interactive;
+    return true;
+  }
+
+  std::vector<OverlayMouseEvent> poll_overlay_mouse(const std::string& key) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlay_mouse_events_.find(key);
+    if (it == overlay_mouse_events_.end()) return {};
+    std::vector<OverlayMouseEvent> out = std::move(it->second);
+    it->second.clear();
+    return out;
+  }
+
+  void push_overlay_mouse(const std::string& key, const OverlayMouseEvent& ev) {
+    std::lock_guard<std::mutex> lock(mu_);
+    overlay_mouse_events_[key].push_back(ev);
   }
 
   bool trigger_haptic_pulse(const std::string& role, unsigned short duration_us) override {
@@ -466,12 +489,14 @@ class MockBackend : public VrBackend {
     uint64_t steam_frame_flags = 0;
     bool tracked_relative = false;
     uint32_t tracked_device = 0;
+    bool interactive = false;
   };
 
   bool ready_ = false;
   bool dashboard_visible_ = false;
   mutable std::mutex mu_;
   std::map<std::string, Overlay> overlays_;
+  std::map<std::string, std::vector<OverlayMouseEvent>> overlay_mouse_events_;
   bool playspace_reset_ = false;
   bool controllers_override_ = false;
   std::vector<ControllerSample> controllers_custom_;
@@ -506,6 +531,14 @@ bool mock_set_dashboard_visible(VrBackend* backend, bool visible) {
   auto* mock = dynamic_cast<MockBackend*>(backend);
   if (!mock) return false;
   mock->set_dashboard_visible(visible);
+  return true;
+}
+
+bool mock_push_overlay_mouse(VrBackend* backend, const std::string& key,
+                             const OverlayMouseEvent& ev) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->push_overlay_mouse(key, ev);
   return true;
 }
 

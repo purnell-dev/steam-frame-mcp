@@ -168,7 +168,9 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
 | Tool | Description |
 | --- | --- |
 | `mark_surface` | Register a persisted horizontal tabletop surface at the pointing controller (optional outline + draggable corner handles). Newest wins: nearby surfaces within ~15 cm of its footprint at a similar height are replaced and listed in `replaced_ids`. |
-| `show_surface_outline` | Show or hide the outline for a registered surface: a faint Steam-blue fill, rounded corner brackets that resize, and mid-span grab bars on the near and far edges that move the whole surface. Grab with trigger or grip. `persist=true` keeps it visible until hidden (otherwise it auto-fades after a few seconds). |
+| `show_surface_outline` | Show or hide the outline for a registered surface: a faint Steam-blue fill (grab to move and rotate), tucked-in 4×4 cm corner squares (grab to resize), and straight mid-span grab bars (grab to move). Works with the SteamVR dashboard open or closed. Auto-fades after `fade_after_s` (default 30 s, timer resets on hover/grab); only `set_surface_color` stays visible indefinitely. |
+| `set_surface_color` | Opt-in persistent hex fill color (and optional `opacity`) for a surface so it stays visible across outline fades and restarts (pass `color=null` to clear). View-only when the outline is not showing. |
+| `toggle_surfaces_hidden` | Hide or unhide all surface outlines and persistent colors (`hidden=null` toggles). While hidden, handles are inert and no auto-show pops up; unhiding restores persistent colors. |
 | `list_surfaces` | List all active (persisted and session-only) tabletop surfaces. |
 | `remove_surface` | Remove a registered surface by `surface_id`. |
 

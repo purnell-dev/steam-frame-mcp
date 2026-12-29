@@ -31,7 +31,6 @@ namespace {
 void resting_rearm(RestingHandState* state) {
   state->fired = false;
   state->still_s = 0.f;
-  state->lost_s = 0.f;
 }
 
 }  // namespace
@@ -41,14 +40,10 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
   if (should_register) *should_register = false;
   if (!state || dt <= 0.f) return;
   if (state->fired) {
-    // Latched: a stationary controller fires exactly once. Tracking jitter, brief
-    // tracking dropouts, or small shifts do not re-arm it.
-    if (!hand.connected || !hand.valid) {
-      state->lost_s += dt;
-      if (state->lost_s > kRestingLostGraceS) resting_rearm(state);
-      return;
-    }
-    state->lost_s = 0.f;
+    // Latched: a stationary controller fires exactly once. Tracking jitter, tracking
+    // dropouts, or small shifts do not re-arm it. After a dropout the latch is
+    // re-evaluated against the fired position once tracking returns.
+    if (!hand.connected || !hand.valid) return;
     const bool pressed = hand.trigger_value >= kRestingTriggerMax || hand.grip ||
                          hand.grip_value >= kRestingGripMax;
     if (pressed || length(hand.position - state->fired_position) > kRestingRearmMoveM) {
@@ -85,7 +80,6 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
       if (should_register) *should_register = true;
       state->fired = true;
       state->fired_position = hand.position;
-      state->lost_s = 0.f;
     }
   } else {
     state->still_s = 0.f;
@@ -188,6 +182,45 @@ void surface_corners(const Surface& s, Vec3 out[4]) {
   }
 }
 
+void surface_corner_handle_centers(const Surface& s, Vec3 out[4]) {
+  const float hx = s.width_m * 0.5f;
+  const float hz = s.depth_m * 0.5f;
+  const float ix = std::min(kCornerHandleSizeM * 0.5f, hx);
+  const float iz = std::min(kCornerHandleSizeM * 0.5f, hz);
+  const float px = hx - ix;
+  const float pz = hz - iz;
+  const Vec3 local[4] = {{px, 0.f, pz}, {px, 0.f, -pz}, {-px, 0.f, -pz}, {-px, 0.f, pz}};
+  for (int i = 0; i < 4; ++i) {
+    Vec3 w = rotate_yaw(local[i], s.yaw_rad);
+    w.y = 0.f;
+    out[i] = s.center + w;
+    out[i].y = s.center.y;
+  }
+}
+
+bool normalize_hex_color(const std::string& in, std::string* out) {
+  std::string s = in;
+  if (!s.empty() && s[0] == '#') s.erase(0, 1);
+  if (s.size() != 3 && s.size() != 6) return false;
+  for (char& ch : s) {
+    const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                    (ch >= 'A' && ch <= 'F');
+    if (!ok) return false;
+    if (ch >= 'A' && ch <= 'F') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  if (s.size() == 3) {
+    std::string expanded;
+    expanded.reserve(6);
+    for (char ch : s) {
+      expanded.push_back(ch);
+      expanded.push_back(ch);
+    }
+    s = std::move(expanded);
+  }
+  if (out) *out = "#" + s;
+  return true;
+}
+
 int pick_corner_hit(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos) {
   Vec3 corners[4];
   surface_corners(s, corners);
@@ -236,6 +269,13 @@ float xz_distance(Vec3 a, Vec3 b) {
   return std::sqrt(dx * dx + dz * dz);
 }
 
+// True when p lies inside the tucked-in corner hit square (kCornerHandleHitSizeM).
+bool in_corner_slab(const Surface& s, Vec3 handle_center, Vec3 p) {
+  const Vec3 local = rotate_yaw(p - handle_center, -s.yaw_rad);
+  const float half = kCornerHandleHitSizeM * 0.5f;
+  return std::fabs(local.x) <= half && std::fabs(local.z) <= half;
+}
+
 float bar_distance(const Surface& s, int bar, Vec3 p) {
   Vec3 bars[2];
   surface_bar_centers(s, bars);
@@ -250,7 +290,7 @@ float bar_distance(const Surface& s, int bar, Vec3 p) {
 
 int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos) {
   Vec3 corners[4];
-  surface_corners(s, corners);
+  surface_corner_handle_centers(s, corners);
   Vec3 bars[2];
   surface_bar_centers(s, bars);
   // Prefer where the pointing ray meets the surface plane; fall back to the
@@ -262,7 +302,7 @@ int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 co
     float best_score = 1e9f;
     for (int i = 0; i < 4; ++i) {
       const float d = xz_distance(probe, corners[i]);
-      if (d <= kCornerHitRadiusM && d < best_score) {
+      if (in_corner_slab(s, corners[i], probe) && d < best_score) {
         best_score = d;
         best = i;
       }
@@ -276,12 +316,19 @@ int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 co
       }
     }
     if (best >= 0) return best;
+    if (surface_contains_xz(s, probe, 1.f)) return kOutlineFill;
   }
+  // The ray met the plane but landed outside the surface and handles.
+  if (ray_plane) return -1;
+  // Direct touch only when the ray misses the plane entirely.
   int best = -1;
   float best_score = 1e9f;
   for (int i = 0; i < 4; ++i) {
-    const float d = length(controller_pos - corners[i]) / kCornerHitProximityM;
-    if (d <= 1.f && d < best_score) {
+    Vec3 q = controller_pos;
+    q.y = s.center.y;
+    const float d = xz_distance(q, corners[i]);
+    if (in_corner_slab(s, corners[i], q) && std::fabs(controller_pos.y - s.center.y) <= kCornerHitProximityM &&
+        d < best_score) {
       best_score = d;
       best = i;
     }
@@ -297,7 +344,9 @@ int pick_outline_handle(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 co
       best = kOutlineNearBar + b;
     }
   }
-  return best;
+  if (best >= 0) return best;
+  if (surface_contains_xz(s, controller_pos, kBarHitProximityM)) return kOutlineFill;
+  return -1;
 }
 
 Surface resize_surface_corner(const Surface& s, int corner, Vec3 world_point) {
@@ -329,6 +378,8 @@ Json surface_json(const Surface& s) {
   o.set("yaw_rad", jnum(s.yaw_rad));
   o.set("source", Json(s.source));
   o.set("persistent", Json(!surface_is_passive(s)));
+  o.set("color", s.color.empty() ? Json(nullptr) : Json(s.color));
+  o.set("color_opacity", jnum(s.color_opacity));
   return o;
 }
 
@@ -351,6 +402,15 @@ bool parse_surface(const Json& j, Surface* out) {
   s.yaw_rad = static_cast<float>(j.at("yaw_rad").as_number(0.0));
   s.source = j.at("source").as_string("manual");
   s.persistent = j.at("persistent").as_bool(true);
+  if (j.at("color").is_string()) {
+    std::string norm;
+    if (normalize_hex_color(j.at("color").as_string(), &norm)) s.color = norm;
+  }
+  if (j.at("color_opacity").is_number()) {
+    s.color_opacity =
+        clampf(static_cast<float>(j.at("color_opacity").as_number(kDefaultSurfaceColorOpacity)),
+               0.05f, 1.0f);
+  }
   if (s.width_m < kMinSurfaceSizeM) s.width_m = kMinSurfaceSizeM;
   if (s.depth_m < kMinSurfaceSizeM) s.depth_m = kMinSurfaceSizeM;
   *out = s;

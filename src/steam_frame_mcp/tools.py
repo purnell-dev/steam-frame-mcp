@@ -1651,12 +1651,37 @@ def mark_surface(
 
 
 def show_surface_outline(
-    surface_id: str = "", visible: bool = True, persist: bool = False
+    surface_id: str = "",
+    visible: bool = True,
+    persist: bool = False,
+    fade_after_s: float | None = None,
 ) -> dict[str, Any]:
-    return _daemon_call(
-        "show_surface_outline",
-        {"surface_id": surface_id, "visible": visible, "persist": persist},
-    )
+    params: dict[str, Any] = {
+        "surface_id": surface_id,
+        "visible": visible,
+        "persist": persist,
+    }
+    if fade_after_s is not None:
+        params["fade_after_s"] = fade_after_s
+    return _daemon_call("show_surface_outline", params)
+
+
+def set_surface_color(
+    surface_id: str,
+    color: str | None = None,
+    opacity: float | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"surface_id": surface_id, "color": color}
+    if opacity is not None:
+        params["opacity"] = opacity
+    return _daemon_call("set_surface_color", params)
+
+
+def toggle_surfaces_hidden(hidden: bool | None = None) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    if hidden is not None:
+        params["hidden"] = hidden
+    return _daemon_call("toggle_surfaces_hidden", params)
 
 
 def remove_surface(surface_id: str) -> dict[str, Any]:
