@@ -415,9 +415,15 @@ def mic_input_volume(
 
 
 @mcp.tool
-def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
-    """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd."""
-    return tools.capture_screen(path=path, include_base64=include_base64)
+def capture_screen(
+    path: str | None = None, include_base64: bool = False, toast: bool | None = True
+) -> dict[str, Any]:
+    """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
+    return tools.capture_screen(path=path, include_base64=include_base64, toast=toast)
 
 
 @mcp.tool
@@ -432,10 +438,14 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
-    toast: bool | None = None,
+    toast: bool | None = True,
     measure_depth: bool | None = None,
 ) -> dict[str, Any]:
-    """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser."""
+    """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
     return await tools.capture_fov(
         controller=controller,
         annotate_laser=annotate_laser,
@@ -460,11 +470,15 @@ async def record_clip(
     audio: bool = False,
     path: str | None = None,
     device: str = "/dev/video99",
+    toast: bool | None = True,
 ) -> dict[str, Any]:
     """Record an MP4 clip of the SteamVR headset mirror (/dev/video99) via ffmpeg libx264.
 
     Reading the V4L2 device makes SteamVR's system.HeadsetView overlay briefly visible
     while recording; it auto-hides about 2s after ffmpeg closes the device.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
     """
     return await tools.record_clip(
         duration_s=duration_s,
@@ -473,6 +487,7 @@ async def record_clip(
         audio=audio,
         path=path,
         device=device,
+        toast=toast,
     )
 
 
@@ -482,7 +497,7 @@ async def capture_spatial_snapshot(
     prefer_v4l2: bool = False,
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
-    toast: bool | None = None,
+    toast: bool | None = True,
     move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D world projection.
@@ -491,6 +506,9 @@ async def capture_spatial_snapshot(
     85° screenshot intrinsics under snapshot_id, and keeps the snapshot until
     delete_spatial_snapshot is called. Head movement after capture does not unproject
     or remove the snapshot or any world-space markers placed from it.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
     """
     return await tools.capture_spatial_snapshot(
         include_base64=include_base64,
@@ -577,7 +595,12 @@ def set_capture_preferences(
     auto_cursor: bool | None = None,
     auto_bubble: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist capture shutter sound, haptic, toast, auto 3D cursor, and auto status-bubble preferences (enabled by default)."""
+    """Persist capture shutter sound, haptic, auto 3D cursor, and auto status-bubble preferences (enabled by default).
+
+    Capture toasts are always on by default so the user knows their view was captured.
+    The legacy toast setting is ignored; individual capture tools accept toast=false
+    only when there is a real reason.
+    """
     return tools.set_capture_preferences(
         shutter_sound=shutter_sound,
         shutter_haptic=shutter_haptic,

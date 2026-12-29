@@ -18,6 +18,8 @@ A **tiny, lightweight, bloat-free** [Model Context Protocol (MCP)](https://model
 
 **Design philosophy:** Zero containers, zero Flatpak/Distrobox/Docker, zero root required, and zero game-engine bloat. The server layer is built on **FastMCP**, the lightweight Python MCP framework, alongside the host-native C++ OpenVR daemon. `steam-frame-mcp` talks directly to SteamVR's own OpenVR runtime, `IVRMailbox_002` SceneGraph compositor, Gamescope Wayland/X11 overlays, and `libei` input socket so any MCP-capable agent can see your mixed-reality FOV, measure real metric depth, launch floating windows, and place interactive, grab-and-throwable 3D objects directly in your room.
 
+**Privacy: capture toast:** Every successful capture of the user's view (`capture_fov`, `capture_spatial_snapshot`, `capture_screen`, `record_clip`) shows an in-headset toast by default so the user knows their view was captured. Agents should keep it on and pass `toast=false` only for a real reason.
+
 ---
 
 ## Install
@@ -84,7 +86,7 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
 - **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling. When the default mic is a PipeWire ALSA loopback wrapper, `mic_input_volume` follows `node.driver-id` so mute/volume hit the physical ALSA capture node live apps actually read.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
-  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on). When `auto_bubble` is on, every MCP tool call also shows an immediate in-flight 3D cursor bubble (e.g. `Launching firefox…`, `Checking spatial state…`) the moment the call arrives, before the tool runs; explicit cursor, bubble, and preference tools are skipped.
+  - Configurable capture shutter sound, controller haptic feedback, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on). When `auto_bubble` is on, every MCP tool call also shows an immediate in-flight 3D cursor bubble (e.g. `Launching firefox…`, `Checking spatial state…`) the moment the call arrives, before the tool runs; explicit cursor, bubble, and preference tools are skipped.
 
 ---
 
@@ -121,15 +123,15 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
 ### Vision, FOV & Depth
 | Tool | Description |
 | --- | --- |
-| `capture_fov` | Capture mixed-reality FOV (`IVRScreenshots` primary, `HeadsetView` / V4L2 fallback) with optional 85° laser annotation (`annotate_laser`), reticle crop (`include_crop`), and stereo-disparity metric depth (`measure_depth`). |
-| `record_clip` | Record an MP4 clip of the SteamVR headset mirror (`/dev/video99`) via on-headset `ffmpeg`/`libx264`. Defaults to 10s / 30 fps / max width 1280, no audio. Reading the V4L2 device briefly shows `system.HeadsetView` (auto-hides ~2s after close). |
-| `capture_spatial_snapshot` | Freeze a mixed-reality still plus shutter-time HMD pose, stereo depth, and 85° intrinsics under `snapshot_id`. Samples pose before/after capture and warns if the head moved. Persists until `delete_spatial_snapshot`. |
+| `capture_fov` | Capture mixed-reality FOV (`IVRScreenshots` primary, `HeadsetView` / V4L2 fallback) with optional 85° laser annotation (`annotate_laser`), reticle crop (`include_crop`), and stereo-disparity metric depth (`measure_depth`). Shows a toast by default (`toast=true`). |
+| `record_clip` | Record an MP4 clip of the SteamVR headset mirror (`/dev/video99`) via on-headset `ffmpeg`/`libx264`. Defaults to 10s / 30 fps / max width 1280, no audio. Reading the V4L2 device briefly shows `system.HeadsetView` (auto-hides ~2s after close). Shows a toast by default (`toast=true`). |
+| `capture_spatial_snapshot` | Freeze a mixed-reality still plus shutter-time HMD pose, stereo depth, and 85° intrinsics under `snapshot_id`. Samples pose before/after capture and warns if the head moved. Persists until `delete_spatial_snapshot`. Shows a toast by default (`toast=true`). |
 | `list_spatial_snapshots` | List frozen spatial snapshots still stored (session memory + runtime-dir files). |
 | `delete_spatial_snapshot` | Delete one snapshot by id, or pass `snapshot_id="all"` to clear them. Does not remove 3D models already placed from a snapshot. |
 | `project_snapshot_points` | Unproject one or more 2D `(u, v)` coordinates from a frozen snapshot into Standing world `(x, y, z)` using cached stereo depth. Independent of live HMD pose. Optional `fallback_distance_m` when disparity is invalid or the snapshot is mono. |
 | `project_snapshot_region` | Sample a 2D box `[x_min, y_min, x_max, y_max]` or polygon, fit a RANSAC 3D plane, and return world center, normal, axes, physical width/height, inlier ratio, and 3D corners. |
-| `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). |
-| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, in-headset `toast`, `auto_cursor`, and `auto_bubble` preferences (all default on). |
+| `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). Shows a toast by default (`toast=true`). |
+| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, `auto_cursor`, and `auto_bubble` preferences (all default on). Capture toasts always default on; the legacy `toast` preference is ignored. |
 | `get_capture_preferences` | Return the persisted capture and spatial UX preferences. |
 
 ### Input & 3D Cursor Avatar

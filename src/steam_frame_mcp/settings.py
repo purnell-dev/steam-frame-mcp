@@ -79,8 +79,6 @@ def set_capture_preferences(
         data["shutter_sound"] = bool(shutter_sound)
     if shutter_haptic is not None:
         data["shutter_haptic"] = bool(shutter_haptic)
-    if toast is not None:
-        data["toast"] = bool(toast)
     if auto_cursor is not None:
         data["auto_cursor"] = bool(auto_cursor)
     if auto_bubble is not None:
@@ -94,7 +92,7 @@ def stored_capture_preferences() -> CapturePreferences:
     return CapturePreferences(
         shutter_sound=_parse_bool(data.get("shutter_sound"), True),
         shutter_haptic=_parse_bool(data.get("shutter_haptic"), True),
-        toast=_parse_bool(data.get("toast"), True),
+        toast=True,  # Ignore legacy persisted values; capture toasts default on.
         auto_cursor=_parse_bool(data.get("auto_cursor"), True),
         auto_bubble=_parse_bool(data.get("auto_bubble"), True),
     )
@@ -104,20 +102,18 @@ def resolve_capture_preferences(
     shutter_sound: bool | None = None,
     toast: bool | None = None,
 ) -> CapturePreferences:
-    """Per-call arg > STEAM_FRAME_MCP_* env > settings.json > default true."""
+    """Per-call arg > STEAM_FRAME_MCP_* env > settings.json > default true.
+
+    Toasts ignore env and settings: they are on unless this call sets toast=False.
+    """
     stored = stored_capture_preferences()
     env_sound = os.environ.get("STEAM_FRAME_MCP_SHUTTER_SOUND")
-    env_toast = os.environ.get("STEAM_FRAME_MCP_TOAST")
     sound = stored.shutter_sound
-    toast_pref = stored.toast
     if env_sound is not None and env_sound != "":
         sound = _parse_bool(env_sound, sound)
-    if env_toast is not None and env_toast != "":
-        toast_pref = _parse_bool(env_toast, toast_pref)
     if shutter_sound is not None:
         sound = bool(shutter_sound)
-    if toast is not None:
-        toast_pref = bool(toast)
+    toast_pref = True if toast is None else bool(toast)
     return CapturePreferences(
         shutter_sound=sound,
         shutter_haptic=stored.shutter_haptic,
