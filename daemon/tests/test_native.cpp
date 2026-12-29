@@ -4618,6 +4618,242 @@ static void c3_show(sf::Scene& scene, const std::string& id) {
   CHECK(scene.show_surface_outline_for(show).at("outline_visible").as_bool());
 }
 
+
+static void test_resting_latch_jitter_no_churn() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-latch-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  sf::Scene scene(backend.get());
+  for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+  sf::Json listed = scene.list_surfaces();
+  CHECK(listed.at("surfaces").items().size() == 1);
+  const std::string id = listed.at("surfaces").items()[0].at("id").as_string();
+
+  // Stationary controller with tracking jitter (position, orientation) and brief
+  // dropouts for ~10 s: the id must not churn.
+  for (int i = 0; i < 100; ++i) {
+    sf::ControllerSample r = resting_hand("right", {0.6f, 0.85f, -0.7f});
+    const float j = (i % 2) ? 0.004f : -0.004f;
+    r.pose.position.x += j;
+    r.pose.position.z -= j;
+    r.origin = r.pose.position;
+    r.pose.orientation = sf::quat_from_euler_deg(0.f, (i % 3) ? 3.f : -3.f, 0.f);
+    if (i % 17 == 5) {
+      r.pose.valid = false;  // one-tick dropout (0.1 s)
+      r.connected = (i % 34) != 5;
+    }
+    sf::mock_set_controllers(backend.get(), {left, r});
+    scene.tick(0.1f);
+    listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("id").as_string() == id);
+  }
+
+  // Genuine move: lift, shift 8 cm, set down -> newest wins, new id.
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.68f, 1.3f, -0.7f})});
+  for (int i = 0; i < 3; ++i) scene.tick(0.1f);
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.68f, 0.85f, -0.7f})});
+  for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+  listed = scene.list_surfaces();
+  CHECK(listed.at("surfaces").items().size() == 1);
+  CHECK(listed.at("surfaces").items()[0].at("id").as_string() != id);
+
+  // Latch unit checks: grip press re-arms; tracking lost > 0.5 s re-arms.
+  sf::RestingHandState st;
+  sf::RestingSample h;
+  h.role = "right";
+  h.connected = true;
+  h.valid = true;
+  h.position = {0.6f, 0.85f, -0.7f};
+  h.direction = {0.f, 0.f, -1.f};
+  const sf::Vec3 hmd{0.f, 1.6f, 0.f};
+  bool should = false;
+  for (int i = 0; i < 10; ++i) sf::resting_update(&st, h, hmd, 0.2f, &should);
+  CHECK(st.fired);
+  h.grip_value = 0.9f;
+  sf::resting_update(&st, h, hmd, 0.1f, &should);
+  CHECK(!st.fired);
+  h.grip_value = 0.f;
+  for (int i = 0; i < 10; ++i) sf::resting_update(&st, h, hmd, 0.2f, &should);
+  CHECK(st.fired);
+  h.valid = false;
+  for (int i = 0; i < 4; ++i) sf::resting_update(&st, h, hmd, 0.1f, &should);
+  CHECK(st.fired);  // 0.4 s dropout keeps the latch
+  for (int i = 0; i < 3; ++i) sf::resting_update(&st, h, hmd, 0.1f, &should);
+  CHECK(!st.fired);  // > 0.5 s lost re-arms
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_resting_replacement_suppressed_during_drag() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-dragguard-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::ControllerSample right = resting_hand("right", {0.6f, 0.87f, -0.7f});
+  sf::mock_set_controllers(backend.get(), {left, right});
+  sf::Scene scene(backend.get());
+  for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+  sf::Json listed = scene.list_surfaces();
+  CHECK(listed.at("surfaces").items().size() == 1);
+  const std::string id = listed.at("surfaces").items()[0].at("id").as_string();
+  c3_show(scene, id);
+  const float sy = static_cast<float>(listed.at("surfaces").items()[0].at("y").as_number());
+  sf::Vec3 corners[4];
+  {
+    sf::Surface s;
+    s.center = {static_cast<float>(listed.at("surfaces").items()[0].at("x").as_number()), sy,
+                static_cast<float>(listed.at("surfaces").items()[0].at("z").as_number())};
+    s.width_m = 0.8f;
+    s.depth_m = 0.5f;
+    s.yaw_rad = static_cast<float>(listed.at("surfaces").items()[0].at("yaw_rad").as_number());
+    sf::surface_corners(s, corners);
+  }
+  // Left hand grabs corner 0 with the trigger and holds.
+  sf::ControllerSample l = resting_hand("left", {corners[0].x, sy + 0.3f, corners[0].z});
+  l.origin = {corners[0].x, sy + 0.35f, corners[0].z};
+  l.direction = {0.f, -1.f, 0.f};
+  l.trigger_value = 1.f;
+  l.trigger = true;
+  sf::mock_set_controllers(backend.get(), {l, right});
+  for (int i = 0; i < 2; ++i) scene.tick(0.05f);
+
+  // Right controller is picked up, moved 8 cm and set down again while the drag is held.
+  sf::ControllerSample rup = resting_hand("right", {0.68f, 1.3f, -0.7f});
+  for (int i = 0; i < 3; ++i) {
+    sf::mock_set_controllers(backend.get(), {l, rup});
+    scene.tick(0.1f);
+  }
+  sf::ControllerSample rnew = resting_hand("right", {0.68f, 0.87f, -0.7f});
+  for (int i = 0; i < 20; ++i) {
+    sf::mock_set_controllers(backend.get(), {l, rnew});
+    scene.tick(0.1f);
+  }
+  listed = scene.list_surfaces();
+  CHECK(listed.at("surfaces").items().size() == 1);
+  CHECK(listed.at("surfaces").items()[0].at("id").as_string() == id);
+  CHECK(listed.at("outline_surface_id").as_string() == id);
+
+  // Drag still live: moving the left hand outward resizes the surface.
+  l.origin = {corners[0].x + 0.1f, sy + 0.35f, corners[0].z + 0.1f};
+  for (int i = 0; i < 2; ++i) {
+    sf::mock_set_controllers(backend.get(), {l, rnew});
+    scene.tick(0.05f);
+  }
+  listed = scene.list_surfaces();
+  CHECK(listed.at("surfaces").items()[0].at("width_m").as_number() > 0.85);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_persisted_outline_grab_trigger_and_grip() {
+  for (int mode = 0; mode < 2; ++mode) {
+    const bool use_grip = mode == 1;
+    const std::string cfg = std::string("/tmp/sf-mcp-native-persist-grab-") + std::to_string(getpid());
+    setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+    c3_show(scene, sid);
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("outline_persist").as_bool());
+    sf::Surface s;
+    s.center = {0.f, 0.835f, -0.6f};
+    s.width_m = 0.8f;
+    s.depth_m = 0.5f;
+    sf::Vec3 corners[4];
+    sf::surface_corners(s, corners);
+    sf::Vec3 bars[2];
+    sf::surface_bar_centers(s, bars);
+
+    auto set_grab = [&](sf::ControllerSample& c, bool on) {
+      if (use_grip) {
+        c.grip_value = on ? 0.9f : 0.f;
+        c.grip = on;
+      } else {
+        c.trigger_value = on ? 1.f : 0.f;
+        c.trigger = on;
+      }
+    };
+    // Corner 2: grab and drag outward.
+    sf::ControllerSample hand = resting_hand("right", {corners[2].x, 1.0f, corners[2].z});
+    hand.origin = {corners[2].x, 1.2f, corners[2].z};
+    hand.direction = {0.f, -1.f, 0.f};
+    set_grab(hand, true);
+    sf::mock_set_controllers(backend.get(), {hand});
+    for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+    hand.origin.x -= 0.1f;
+    hand.origin.z -= 0.1f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+    listed = scene.list_surfaces();
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("width_m").as_number() - 0.9) < 1e-3);
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("depth_m").as_number() - 0.6) < 1e-3);
+    set_grab(hand, false);
+    sf::mock_set_controllers(backend.get(), {hand});
+    scene.tick(0.016f);
+
+    // Near bar: grab and move.
+    listed = scene.list_surfaces();
+    const sf::Json& s1 = listed.at("surfaces").items()[0];
+    sf::Surface cur;
+    cur.center = {static_cast<float>(s1.at("x").as_number()),
+                  static_cast<float>(s1.at("y").as_number()),
+                  static_cast<float>(s1.at("z").as_number())};
+    cur.width_m = static_cast<float>(s1.at("width_m").as_number());
+    cur.depth_m = static_cast<float>(s1.at("depth_m").as_number());
+    sf::surface_bar_centers(cur, bars);
+    hand.origin = {bars[0].x, 1.2f, bars[0].z};
+    set_grab(hand, true);
+    sf::mock_set_controllers(backend.get(), {hand});
+    for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+    hand.origin.x += 0.15f;
+    sf::mock_set_controllers(backend.get(), {hand});
+    for (int i = 0; i < 3; ++i) scene.tick(0.016f);
+    listed = scene.list_surfaces();
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - (cur.center.x + 0.15f)) < 1e-3);
+    CHECK(std::fabs(listed.at("surfaces").items()[0].at("width_m").as_number() - cur.width_m) < 1e-3);
+    CHECK(listed.at("outline_visible").as_bool());
+    CHECK(listed.at("outline_persist").as_bool());
+    backend->shutdown();
+    std::error_code ec;
+    std::filesystem::remove_all(cfg, ec);
+  }
+}
+
+static void test_opacity_node_wraps_translucent_model() {
+  sf::SceneGraphManager sg;
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_square"));
+  spawn.set("id", sf::Json("fill"));
+  spawn.set("color", sf::Json("#1f83e0"));
+  spawn.set("opacity", sf::Json(0.18));
+  CHECK(sg.spawn_3d_model(spawn).at("ok").as_bool());
+  std::string err;
+  sf::Json payload = sf::Json::parse(sg.last_payload(), &err);
+  const sf::Json& xf = sg_child(payload, 0);
+  const sf::Json& op = xf.at("children").items()[0];
+  CHECK(op.at("type").as_string() == "opacity");
+  CHECK(std::fabs(op.at("properties").at("opacity").as_number() - 0.18) < 1e-5);
+  CHECK(op.at("children").items()[0].at("type").as_string() == "tint");
+}
+
 static void test_outline_grip_grab_and_bar_move() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-c3-grab-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -4768,6 +5004,10 @@ int main() {
   test_corner_handle_resize();
   test_c3_outline_yaw_consistency();
   test_outline_grip_grab_and_bar_move();
+  test_resting_latch_jitter_no_churn();
+  test_resting_replacement_suppressed_during_drag();
+  test_persisted_outline_grab_trigger_and_grip();
+  test_opacity_node_wraps_translucent_model();
   test_outline_handoff_despawns_previous();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();
