@@ -977,8 +977,18 @@ def mic_input_volume(
     return _audio_status_result(result, status, "Setting mic volume", mutating=mutating)
 
 
-def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
-    return capture_screen_impl(path=path, include_base64=include_base64)
+def capture_screen(
+    path: str | None = None, include_base64: bool = False, toast: bool | None = True
+) -> dict[str, Any]:
+    """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
+    payload: dict[str, Any] = capture_screen_impl(path=path, include_base64=include_base64)
+    if payload.get("ok"):
+        payload.update(_fire_capture_toast(toast, "Screenshot captured"))
+    return payload
 
 
 def _controller_connected(sample: dict[str, Any] | None) -> bool:
@@ -1125,10 +1135,22 @@ async def _capture_mr_source(
     return None, {}
 
 
+def _fire_capture_toast(toast: bool | None, text: str) -> dict[str, Any]:
+    enabled = resolve_capture_preferences(toast=toast).toast
+    ok = False
+    if enabled:
+        try:
+            shown = _daemon_call("show_toast", {"text": text})
+            ok = bool(shown.get("ok"))
+        except Exception:
+            ok = False
+    return {"toast": enabled, "toast_ok": ok}
+
+
 def _fire_capture_cues(
     controller_role: str | None,
     shutter_sound: bool | None,
-    toast: bool | None = None,
+    toast: bool | None = True,
     toast_text: str = "Screenshot captured",
 ) -> dict[str, Any]:
     prefs = resolve_capture_preferences(shutter_sound=shutter_sound, toast=toast)
@@ -1154,11 +1176,7 @@ def _fire_capture_cues(
         cues["haptic_ok"] = bool(haptic.get("ok") and haptic.get("fired", True))
         cues["haptic"] = haptic
     if prefs.toast:
-        try:
-            shown = _daemon_call("show_toast", {"text": toast_text})
-            cues["toast_ok"] = bool(shown.get("ok"))
-        except Exception:
-            cues["toast_ok"] = False
+        cues.update(_fire_capture_toast(True, toast_text))
     return cues
 
 
@@ -1173,10 +1191,14 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
-    toast: bool | None = None,
+    toast: bool | None = True,
     measure_depth: bool | None = None,
 ) -> dict[str, Any]:
-    """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2."""
+    """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
     t0 = time.monotonic()
     out = Path(path) if path else default_fov_path()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1355,8 +1377,13 @@ async def record_clip(
     audio: bool = False,
     path: str | None = None,
     device: str = "/dev/video99",
+    toast: bool | None = True,
 ) -> dict[str, Any]:
-    """Record an MP4 clip of the SteamVR headset mirror via ffmpeg/libx264."""
+    """Record an MP4 clip of the SteamVR headset mirror via ffmpeg/libx264.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
     avatar = _avatar_glide(CURSOR_STATUS["record"])
     result = await record_clip_impl(
         duration_s=duration_s,
@@ -1366,6 +1393,8 @@ async def record_clip(
         path=path,
         device=device,
     )
+    if result.get("ok"):
+        result.update(await asyncio.to_thread(_fire_capture_toast, toast, "Video clip recorded"))
     if avatar:
         result["cursor"] = avatar
     return result
@@ -1376,10 +1405,14 @@ async def capture_spatial_snapshot(
     prefer_v4l2: bool = False,
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
-    toast: bool | None = None,
+    toast: bool | None = True,
     move_cursor: bool | None = None,
 ) -> dict[str, Any]:
-    """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D projection."""
+    """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D projection.
+
+    A toast is shown in the headset by default. Keep the toast on so the user knows
+    their view was captured. Only pass toast=false when there is a real reason.
+    """
     t0 = time.monotonic()
     store = get_store()
     if store.count() >= MAX_SNAPSHOTS:
