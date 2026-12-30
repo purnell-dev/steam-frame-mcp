@@ -1690,6 +1690,10 @@ def toggle_surfaces_hidden(hidden: bool | None = None) -> dict[str, Any]:
     return _daemon_call("toggle_surfaces_hidden", params)
 
 
+def set_resting_surface(enabled: bool) -> dict[str, Any]:
+    return _daemon_call("set_resting_surface", {"enabled": bool(enabled)})
+
+
 def remove_surface(surface_id: str) -> dict[str, Any]:
     return _daemon_call("remove_surface", {"surface_id": surface_id})
 

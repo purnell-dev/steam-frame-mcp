@@ -44,6 +44,7 @@ class Scene {
   Json mark_surface(const Json& params);
   Json remove_surface(const Json& params);
   Json list_surfaces() const;
+  Json set_resting_surface(const Json& params);
   Json show_surface_outline_for(const Json& params);
   Json set_surface_color(const Json& params);
   Json toggle_surfaces_hidden(const Json& params);

@@ -272,3 +272,119 @@ def test_set_surface_color_and_toggle_hidden(tmp_path: Path) -> None:
     finally:
         tools.set_client(None)
         daemon.stop()
+
+
+def test_set_resting_surface_tool_reports_state(tmp_path: Path) -> None:
+    sock = str(tmp_path / "resting-toggle.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    tools.set_client(DaemonClient(socket_path=sock, timeout_s=2.0))
+    try:
+        assert tools.list_surfaces()["resting_surface"] is False
+        on = tools.set_resting_surface(True)
+        assert on["ok"] is True and on["resting_surface"] is True
+        assert tools.list_surfaces()["resting_surface"] is True
+        off = tools.set_resting_surface(False)
+        assert off["ok"] is True and off["resting_surface"] is False
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def _start_native(tmp_path: Path, name: str, extra_env: dict[str, str]):
+    import os
+    import subprocess
+    import time
+
+    import pytest
+
+    daemon_bin = Path(__file__).resolve().parents[1] / "daemon" / "build" / "frame-vr-daemon"
+    if not daemon_bin.exists():
+        pytest.skip("native daemon not built")
+    sock = str(tmp_path / name)
+    env = dict(os.environ)
+    env["SF_MOCK_RESTING_RIGHT"] = "1"
+    env["STEAM_FRAME_MCP_CONFIG_DIR"] = str(tmp_path / "cfg")
+    env.pop("STEAM_FRAME_MCP_RESTING_SURFACES", None)
+    env.update(extra_env)
+    proc = subprocess.Popen(
+        [str(daemon_bin), "--mock", "--socket", sock],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    client = DaemonClient(socket_path=sock, timeout_s=2.0)
+    deadline = time.time() + 3.0
+    while True:
+        try:
+            client.ping()
+            break
+        except Exception:
+            if time.time() > deadline:
+                proc.terminate()
+                proc.wait(timeout=5)
+                raise
+            time.sleep(0.05)
+    return proc, client
+
+
+def test_native_resting_toggle_persists_and_keeps_one_id(tmp_path: Path) -> None:
+    import json
+    import time
+
+    proc, client = _start_native(tmp_path, "resting-toggle.sock", {})
+    try:
+        time.sleep(2.0)
+        listed = client.call("list_surfaces")
+        assert listed["resting_surface"] is False
+        assert listed["surfaces"] == []
+
+        on = client.call("set_resting_surface", {"enabled": True})
+        assert on["ok"] is True and on["resting_surface"] is True
+        deadline = time.time() + 6.0
+        while time.time() < deadline and not client.call("list_surfaces")["surfaces"]:
+            time.sleep(0.1)
+        listed = client.call("list_surfaces")
+        assert [s["id"] for s in listed["surfaces"]] == ["surface-rest"]
+        assert listed["outline_visible"] is False
+        time.sleep(3.0)  # stationary controller stays latched: still one surface
+        listed = client.call("list_surfaces")
+        assert [s["id"] for s in listed["surfaces"]] == ["surface-rest"]
+        assert listed["outline_visible"] is False
+
+        removed = client.call("remove_surface", {"surface_id": "surface-rest"})
+        assert removed["removed"] is True
+        deadline = time.time() + 6.0
+        while time.time() < deadline and not client.call("list_surfaces")["surfaces"]:
+            time.sleep(0.1)
+        assert [s["id"] for s in client.call("list_surfaces")["surfaces"]] == ["surface-rest"]
+
+        saved = json.loads((tmp_path / "cfg" / "settings.json").read_text())
+        assert saved["resting_surface"] is True
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    # Restart with the env var unset: the saved setting keeps the detector on.
+    proc, client = _start_native(tmp_path, "resting-toggle2.sock", {})
+    try:
+        assert client.call("list_surfaces")["resting_surface"] is True
+        off = client.call("set_resting_surface", {"enabled": False})
+        assert off["ok"] is True and off["resting_surface"] is False
+        assert client.call("list_surfaces")["surfaces"] == []
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    # Saved off wins over the env default.
+    proc, client = _start_native(
+        tmp_path, "resting-toggle3.sock", {"STEAM_FRAME_MCP_RESTING_SURFACES": "1"}
+    )
+    try:
+        time.sleep(2.5)
+        listed = client.call("list_surfaces")
+        assert listed["resting_surface"] is False
+        assert listed["surfaces"] == []
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)

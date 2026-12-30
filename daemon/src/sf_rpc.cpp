@@ -146,6 +146,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "remove_surface") {
     return json_rpc_result(id, scene_->remove_surface(params));
   }
+  if (method == "set_resting_surface") {
+    return json_rpc_result(id, scene_->set_resting_surface(params));
+  }
   if (method == "list_surfaces") {
     return json_rpc_result(id, scene_->list_surfaces());
   }
