@@ -97,7 +97,49 @@ def test_mark_surface_outline_default_and_opt_out(tmp_path: Path) -> None:
         daemon.stop()
 
 
-def test_native_passive_detection_is_silent(tmp_path: Path) -> None:
+def test_native_resting_detection_off_by_default(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import time
+
+    daemon_bin = Path(__file__).resolve().parents[1] / "daemon" / "build" / "frame-vr-daemon"
+    if not daemon_bin.exists():
+        import pytest
+
+        pytest.skip("native daemon not built")
+    sock = str(tmp_path / "resting-off.sock")
+    env = dict(os.environ)
+    env["SF_MOCK_RESTING_RIGHT"] = "1"
+    env.pop("STEAM_FRAME_MCP_RESTING_SURFACES", None)
+    env["STEAM_FRAME_MCP_CONFIG_DIR"] = str(tmp_path / "cfg")
+    proc = subprocess.Popen(
+        [str(daemon_bin), "--mock", "--socket", sock],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    client = DaemonClient(socket_path=sock, timeout_s=2.0)
+    try:
+        deadline = time.time() + 3.0
+        while True:
+            try:
+                client.ping()
+                break
+            except Exception:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
+        time.sleep(2.5)  # longer than the resting dwell
+        assert client.call("list_surfaces")["surfaces"] == []
+        marked = client.call("mark_surface", {"name": "desk", "x": 0.0, "y": 0.8, "z": -0.6})
+        assert marked["ok"] is True
+        assert len(client.call("list_surfaces")["surfaces"]) == 1
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_native_passive_detection_opt_in_is_silent(tmp_path: Path) -> None:
     import os
     import subprocess
     import time
@@ -110,6 +152,7 @@ def test_native_passive_detection_is_silent(tmp_path: Path) -> None:
     sock = str(tmp_path / "resting.sock")
     env = dict(os.environ)
     env["SF_MOCK_RESTING_RIGHT"] = "1"
+    env["STEAM_FRAME_MCP_RESTING_SURFACES"] = "1"  # detector is opt-in
     env["STEAM_FRAME_MCP_CONFIG_DIR"] = str(tmp_path / "cfg")
     proc = subprocess.Popen(
         [str(daemon_bin), "--mock", "--socket", sock],

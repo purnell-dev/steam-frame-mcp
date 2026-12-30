@@ -226,6 +226,7 @@ class Scene {
   int next_id_ = 1;
   SceneGraphManager scenegraph_;
   SurfaceRegistry surfaces_;
+  bool resting_detection_ = false;
   RestingHandState rest_left_;
   RestingHandState rest_right_;
   SurfaceVisualizer outline_;

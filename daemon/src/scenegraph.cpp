@@ -531,16 +531,47 @@ bool SceneGraphManager::ensure_ready(std::string* error) {
   return true;
 }
 
+bool SceneGraphManager::publish_now(std::string* error, bool force) {
+  if (publish_deferred_ && !force) {
+    publish_dirty_ = true;
+    if (error) error->clear();
+    return mailbox_ok_;
+  }
+  return send_publish(error, force);
+}
+
 bool SceneGraphManager::publish(std::string* error) {
+  if (publish_deferred_) {
+    publish_dirty_ = true;
+    if (error) error->clear();
+    return mailbox_ok_;
+  }
+  return send_publish(error);
+}
+
+bool SceneGraphManager::flush_publish(std::string* error) {
+  if (!publish_dirty_) return true;
+  publish_dirty_ = false;
+  return send_publish(error);
+}
+
+bool SceneGraphManager::send_publish(std::string* error, bool force) {
   if (!ensure_ready(error)) return false;
   for (auto& model : models_) {
     ensure_elastic_sgid(&model);
     ensure_tint_sgid(&model);
     ensure_opacity_sgid(&model);
   }
-  last_retired_ = pending_retired_;
   Json payload = build_payload(pending_retired_);
-  last_payload_ = payload.dump();
+  std::string dumped = payload.dump();
+  // Nothing changed since the last successful send: skip the compositor update.
+  if (!force && last_publish_ok_ && pending_retired_.empty() && dumped == sent_payload_) {
+    last_payload_ = std::move(dumped);
+    if (error) error->clear();
+    return true;
+  }
+  last_retired_ = pending_retired_;
+  last_payload_ = std::move(dumped);
   pending_retired_.clear();
   last_send_rc_ = kMailboxBadParam;
   if (mailbox_ && mailbox_handle_ != 0) {
@@ -548,6 +579,8 @@ bool SceneGraphManager::publish(std::string* error) {
         mailbox_->SendMessage(mailbox_handle_, kSceneGraphCompositorMailbox, last_payload_.c_str());
   }
   ever_published_ = true;
+  last_publish_ok_ = last_send_rc_ == kMailboxOk;
+  if (last_publish_ok_) sent_payload_ = last_payload_;
   if (last_send_rc_ != kMailboxOk) {
     if (error) *error = "IVRMailbox_002 SendMessage failed";
     return false;

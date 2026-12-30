@@ -51,7 +51,7 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
     |-- Native SceneGraph rendermodels, tint, .obj AABB bounds, pivot-aware physics
     |-- Freeze lock (pose + physics/drag) on models and callouts via set_frozen
     |-- 30–60 Hz rigid-body simulation, grip/trigger grab-and-throw + haptics
-    |-- Tabletop surface registry (persisted manual + silent session-only passive)
+    |-- Tabletop surface registry (on-demand mark_surface; passive detection opt-in)
     |-- Free-floating 3D AI cursor avatar, messenger-style bubbles, and 2D/3D overlay callouts
 ```
 
@@ -76,9 +76,11 @@ git clone https://github.com/purnell-dev/steam-frame-mcp.git && cd steam-frame-m
   - Cached Chaperone bounds, delta-only SceneGraph publishing, and stationary-controller sleep preservation eliminate idle compositor spam.
   - Squeeze **grip** or **trigger** near any physics-enabled model to grab it, carry it smoothly with the controller pose, and release to throw it with smoothed controller velocity and haptic feedback on grab/release.
   - HMD/controller-anchored models (`anchor="hmd"` / `"hmd_lazy"` / `"left_controller"` / `"right_controller"`) are parented in the SceneGraph (`parent-path`) so `vrcompositor` tracks them at display rate. Grabbing one detaches it to `anchor="world"` at its current world pose. Physics is rejected on non-world anchors.
-- **Tabletop Surfaces (Manual + Passive Resting Detection):**
-  - Explicit `mark_surface` registers a persisted horizontal tabletop surface with optional outline and 4 draggable corner handles. Newest wins: a new surface (manual or resting) replaces surfaces within ~15 cm of its footprint at a similar height, except a passive resting surface never removes a manual one.
-  - Passive resting-controller detection silently registers temporary, session-only surfaces (never written to disk, capped automatically) with no unrequested visual clutter.
+- **Tabletop Surfaces (created on demand with `mark_surface`):**
+  - Surfaces exist only when created with `mark_surface`, which registers a persisted horizontal tabletop surface with optional outline and 4 draggable corner handles. Newest wins: a new surface replaces surfaces within ~15 cm of its footprint at a similar height.
+  - Passive resting-controller detection is off by default, so resting controllers do no surface work. Set `STEAM_FRAME_MCP_RESTING_SURFACES=1` to opt in; it then silently registers temporary, session-only surfaces (never written to disk, capped automatically).
+  - Scene-graph updates are batched: each tick or command publishes at most once, and nothing is sent when the published scene is unchanged. Outline fades update the opacity of the existing pieces in place.
+
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide. Spatial mutation tools accept an optional `status` string that piggybacks a thought bubble; when omitted, `auto_bubble` (default on) emits a short default such as `"Spawning model"`.
