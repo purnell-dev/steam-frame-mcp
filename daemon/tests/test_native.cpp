@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -1225,7 +1226,9 @@ static void test_resting_surface_detection() {
   left.trigger_value = 1.f;
   left.trigger = true;
   sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
   sf::Scene scene(backend.get());
+  unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
   for (int i = 0; i < 14; ++i) scene.tick(0.1f);
   sf::Json listed = scene.list_surfaces();
   CHECK(listed.at("ok").as_bool());
@@ -1373,7 +1376,9 @@ static void test_passive_surfaces_session_only_and_capped() {
   left.trigger = true;
   sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
   {
+    setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
     sf::Scene scene(backend.get());
+    unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
     for (int i = 0; i < 16; ++i) scene.tick(0.1f);
     sf::Json listed = scene.list_surfaces();
     CHECK(listed.at("surfaces").items().size() == 1);
@@ -1390,7 +1395,9 @@ static void test_passive_surfaces_session_only_and_capped() {
   }
   {
     // Restart: nothing passive comes back.
+    setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
     sf::Scene scene(backend.get());
+    unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
     CHECK(scene.list_surfaces().at("surfaces").items().size() == 0);
     sf::Json mark = sf::Json::object();
     mark.set("name", sf::Json("desk"));
@@ -4390,7 +4397,9 @@ static void test_surface_proximity_override() {
     left.trigger_value = 1.f;
     left.trigger = true;
     sf::mock_set_controllers(backend2.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+    setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
     sf::Scene scene(backend2.get());
+    unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
     for (int i = 0; i < 16; ++i) scene.tick(0.1f);
     sf::Json listed = scene.list_surfaces();
     CHECK(listed.at("surfaces").items().size() == 1);
@@ -4667,7 +4676,9 @@ static void test_resting_latch_jitter_no_churn() {
   left.trigger_value = 1.f;
   left.trigger = true;
   sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
   sf::Scene scene(backend.get());
+  unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
   for (int i = 0; i < 16; ++i) scene.tick(0.1f);
   sf::Json listed = scene.list_surfaces();
   CHECK(listed.at("surfaces").items().size() == 1);
@@ -4746,7 +4757,9 @@ static void test_resting_replacement_suppressed_during_drag() {
   left.trigger = true;
   sf::ControllerSample right = resting_hand("right", {0.6f, 0.87f, -0.7f});
   sf::mock_set_controllers(backend.get(), {left, right});
+  setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // opt-in detector
   sf::Scene scene(backend.get());
+  unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
   for (int i = 0; i < 16; ++i) scene.tick(0.1f);
   sf::Json listed = scene.list_surfaces();
   CHECK(listed.at("surfaces").items().size() == 1);
@@ -5526,6 +5539,82 @@ static void test_surface_input_mask_and_no_drag_growth() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+
+static std::map<std::string, int> outline_piece_sgids(sf::Scene& scene) {
+  std::map<std::string, int> out;
+  for (const auto& m : scene.scenegraph().models()) {
+    if (m.helper && m.id.rfind("__sf_outline_", 0) == 0) out[m.id] = m.rendermodel_sgid;
+  }
+  return out;
+}
+
+// Surfaces are on demand: with the default config a resting controller creates none.
+static void test_resting_detection_off_by_default() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-restoff-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  sf::Scene scene(backend.get());
+  const int before = scene.scenegraph().mock_mailbox().send_count();
+  for (int i = 0; i < 40; ++i) scene.tick(0.1f);
+  CHECK(scene.list_surfaces().at("surfaces").items().empty());
+  CHECK(scene.scenegraph().mock_mailbox().send_count() == before);
+  CHECK(scene.scenegraph().models().empty());
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+// An outline show is one scene-graph publish; the fade updates the same pieces in
+// place (stable ids and sgids) with one publish per fading tick, and idle ticks
+// publish nothing.
+static void test_outline_publish_batched_and_fade_in_place() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-pubbatch-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  auto sends = [&]() { return scene.scenegraph().mock_mailbox().send_count(); };
+  const std::string sid = c3_mark(scene, 0.0, -0.6)["id"].as_string();
+  int before = sends();
+  c3_show(scene, sid);
+  CHECK(sends() - before == 1);
+  const auto ids = outline_piece_sgids(scene);
+  CHECK(ids.size() >= 7);
+
+  before = sends();
+  for (int i = 0; i < 50; ++i) scene.tick(0.1f);  // well before the 30 s fade
+  CHECK(sends() == before);
+  CHECK(outline_piece_sgids(scene) == ids);
+
+  int fade_publishes = 0;
+  int max_per_tick = 0;
+  for (int i = 0; i < 400 && scene.list_surfaces().at("outline_visible").as_bool(); ++i) {
+    before = sends();
+    scene.tick(0.1f);
+    const int d = sends() - before;
+    fade_publishes += d;
+    max_per_tick = std::max(max_per_tick, d);
+    if (scene.list_surfaces().at("outline_visible").as_bool()) {
+      CHECK(outline_piece_sgids(scene) == ids);
+    }
+  }
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool());
+  CHECK(max_per_tick <= 1);
+  CHECK(fade_publishes <= 6);
+  CHECK(outline_piece_sgids(scene).empty());
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -5558,6 +5647,8 @@ int main() {
   test_png_crop_and_uniform();
   test_vr_screenshot_helpers();
   test_ei_dry_run();
+  test_resting_detection_off_by_default();
+  test_outline_publish_batched_and_fade_in_place();
   test_resting_surface_detection();
   test_mark_surface_outline_flag();
   test_passive_surfaces_session_only_and_capped();

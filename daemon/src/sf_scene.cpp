@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -62,6 +63,32 @@ float env_float(const char* name, float fallback, float lo, float hi) {
   return clampf(v, lo, hi);
 }
 
+// Locks the scene and batches scene-graph publishes: every mutation made while
+// held is sent as at most one payload when the outermost lock is released.
+class SceneLock {
+ public:
+  SceneLock(std::mutex& mu, SceneGraphManager& sg) : lock_(mu), sg_(sg) {
+    sg_.set_publish_deferred(true);
+  }
+  ~SceneLock() {
+    std::string err;
+    sg_.flush_publish(&err);
+    sg_.set_publish_deferred(false);
+  }
+  SceneLock(const SceneLock&) = delete;
+  SceneLock& operator=(const SceneLock&) = delete;
+
+ private:
+  std::lock_guard<std::mutex> lock_;
+  SceneGraphManager& sg_;
+};
+
+bool env_flag(const char* name) {
+  const char* env = std::getenv(name);
+  return env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "true") == 0 ||
+                 std::strcmp(env, "on") == 0);
+}
+
 }  // namespace
 
 Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
@@ -69,6 +96,7 @@ Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
   surfaces_.load_default();
+  resting_detection_ = env_flag("STEAM_FRAME_MCP_RESTING_SURFACES");
   sync_surface_colors();
   cached_chaperone(nullptr, true);
 }
@@ -200,7 +228,7 @@ Json Scene::ping() const {
 }
 
 Json Scene::spatial_state() {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   Json r = Json::object();
   r.set("backend", Json(backend_->name()));
   r.set("dashboard_visible", Json(backend_->dashboard_visible()));
@@ -280,7 +308,7 @@ std::string screenshot_output_path(const Json& params, const std::string& fallba
 
 Json Scene::capture_headset_view(const Json& params) {
   const auto t0 = std::chrono::steady_clock::now();
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string path = screenshot_output_path(params, default_capture_png_path("headset_view.png"));
 
   HeadsetViewFrame frame = backend_->read_headset_view();
@@ -327,7 +355,7 @@ Json Scene::capture_headset_view(const Json& params) {
 
 Json Scene::capture_vr_screenshot(const Json& params) {
   const auto t0 = std::chrono::steady_clock::now();
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string path = screenshot_output_path(params, default_capture_png_path("vr_screenshot.png"));
   const bool keep_stereo = params.at("keep_stereo").as_bool(false);
   VrScreenshotFrame frame = backend_->capture_vr_screenshot(path, keep_stereo);
@@ -584,7 +612,7 @@ std::string Scene::cursor_drag_hand() const {
 }
 
 Json Scene::cursor_glide(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   if (params.has("status") && params.at("status").is_string()) {
     set_cursor_status(params.at("status").as_string());
     route_status_to_bubble(params.at("status").as_string());
@@ -683,7 +711,7 @@ Json Scene::cursor_glide(const Json& params) {
 }
 
 Json Scene::cursor_set_label(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string label;
   if (params.has("label") && params.at("label").is_string()) {
     label = params.at("label").as_string();
@@ -702,7 +730,7 @@ Json Scene::cursor_set_label(const Json& params) {
 }
 
 Json Scene::cursor_hide() {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   for (auto& drag : ray_drags_) {
     if (drag.target == RayDragState::Target::Cursor) {
       drag = RayDragState{};
@@ -954,7 +982,7 @@ void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& 
 }
 
 Json Scene::cursor_bubble(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   if (params.at("clear").as_bool(false)) {
     clear_bubbles();
     return bubbles_result(true);
@@ -985,7 +1013,7 @@ Json Scene::cursor_bubble(const Json& params) {
 
 Json Scene::stage_point(const Json& params) {
   (void)params;
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   StagingResult s = compute_staging_point(make_staging_input());
   Json r = Json::object();
   r.set("point", vec_json(s.point));
@@ -996,7 +1024,7 @@ Json Scene::stage_point(const Json& params) {
 }
 
 Json Scene::draw_callout(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const bool cursor_first =
       params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
   if (params.has("status") && params.at("status").is_string()) {
@@ -1155,7 +1183,7 @@ OverlayQuad Scene::callout_overlay_quad(const Drawing& d, const PoseSample& hmd)
 }
 
 Json Scene::scroll_callout(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id = params.at("id").as_string(params.at("drawing_id").as_string(""));
   Json missing = Json::object();
   missing.set("ok", Json(false));
@@ -1209,7 +1237,7 @@ void Scene::tick_callout_scroll(float dt, const PoseSample& hmd,
 }
 
 Json Scene::draw_3d_object(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const bool cursor_first =
       params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
   if (params.has("status") && params.at("status").is_string()) {
@@ -1287,7 +1315,7 @@ Json Scene::draw_3d_object(const Json& params) {
 }
 
 Json Scene::clear_drawings(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   Json cleared = Json::array();
   if (params.has("id") && params.at("id").is_string() && !params.at("id").as_string().empty()) {
     const std::string id = params.at("id").as_string();
@@ -1322,7 +1350,7 @@ Json Scene::clear_drawings(const Json& params) {
 }
 
 Json Scene::spawn_3d_model(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   if (params.has("anchor") && params.at("anchor").is_string()) {
     std::string anchor;
     std::string anchor_err;
@@ -1425,7 +1453,7 @@ Json Scene::spawn_3d_model(const Json& params) {
 }
 
 Json Scene::update_3d_model(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id = params.at("id").as_string();
   const bool pose_change = params.has("x") || params.has("y") || params.has("z") ||
                            params.has("rotation") || params.has("euler_deg") ||
@@ -1480,7 +1508,7 @@ Json Scene::update_3d_model(const Json& params) {
 }
 
 Json Scene::remove_3d_model(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id = params.at("id").as_string();
   for (auto& drag : ray_drags_) {
     if (drag.target == RayDragState::Target::Model && drag.model_id == id) {
@@ -1492,7 +1520,7 @@ Json Scene::remove_3d_model(const Json& params) {
 
 Json Scene::clear_3d_models(const Json& params) {
   (void)params;
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   for (auto& drag : ray_drags_) {
     if (drag.target == RayDragState::Target::Model) drag = RayDragState{};
   }
@@ -1592,7 +1620,7 @@ Json Scene::freeze_one_locked(const std::string& id, const std::string& kind, bo
 }
 
 Json Scene::set_frozen(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id = params.at("id").as_string(params.at("target").as_string());
   std::string kind = params.at("kind").as_string();
   for (char& c : kind) {
@@ -2212,7 +2240,7 @@ void Scene::upsert_outline_models(const Surface& surface, float opacity) {
 }
 
 Json Scene::trigger_haptic(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string hand = params.at("hand").as_string("auto");
   int duration = params.at("duration_us").as_int(static_cast<int>(kHapticCaptureDurationUs));
   if (duration <= 0) duration = static_cast<int>(kHapticCaptureDurationUs);
@@ -2231,7 +2259,7 @@ Json Scene::trigger_haptic(const Json& params) {
 }
 
 Json Scene::show_toast(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   Json r = Json::object();
   r.set("ok", Json(false));
   r.set("notification_id", Json(0));
@@ -2269,7 +2297,7 @@ Json Scene::list_surfaces() const {
 }
 
 Json Scene::show_surface_outline_for(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string id = params.at("surface_id").as_string(params.at("id").as_string());
   const bool visible = params.at("visible").as_bool(true);
   // All outlines auto-fade (even if legacy persist=true is passed). Only
@@ -2307,7 +2335,7 @@ Json Scene::show_surface_outline_for(const Json& params) {
 }
 
 Json Scene::set_surface_color(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   std::string id = params.at("surface_id").as_string(params.at("id").as_string());
   Json r = Json::object();
   if (id.empty() && !surfaces_.surfaces().empty()) id = surfaces_.surfaces().back().id;
@@ -2356,7 +2384,7 @@ Json Scene::set_surface_color(const Json& params) {
 }
 
 Json Scene::toggle_surfaces_hidden(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   if (params.has("hidden") && params.at("hidden").is_bool()) {
     surfaces_hidden_ = params.at("hidden").as_bool(false);
   } else {
@@ -2373,7 +2401,7 @@ Json Scene::toggle_surfaces_hidden(const Json& params) {
 }
 
 Json Scene::remove_surface(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id = params.at("surface_id").as_string(params.at("id").as_string());
   Json r = Json::object();
   if (id.empty()) {
@@ -2393,7 +2421,7 @@ Json Scene::remove_surface(const Json& params) {
 }
 
 Json Scene::mark_surface(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string name = params.at("name").as_string("table");
   const std::string hand = params.at("hand").as_string("auto");
   const float width = static_cast<float>(params.at("width_m").as_number(kDefaultSurfaceWidthM));
@@ -2448,7 +2476,7 @@ Json Scene::mark_surface(const Json& params) {
 }
 
 Json Scene::apply_impulse(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id =
       params.at("object_id").as_string(params.at("id").as_string());
   Json r = Json::object();
@@ -2516,7 +2544,7 @@ Json Scene::apply_impulse(const Json& params) {
 }
 
 Json Scene::set_object_physics(const Json& params) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   const std::string id =
       params.at("object_id").as_string(params.at("id").as_string());
   Json r = Json::object();
@@ -2578,6 +2606,9 @@ Json Scene::set_object_physics(const Json& params) {
 
 void Scene::tick_resting(float dt, const PoseSample& hmd,
                          const std::vector<ControllerSample>& controllers) {
+  // Surfaces are created on demand by mark_surface. Passive resting detection is
+  // opt-in (STEAM_FRAME_MCP_RESTING_SURFACES=1); off, resting hands do no work.
+  if (!resting_detection_) return;
   const Vec3 hmd_pos = hmd.valid ? hmd.position : Vec3{0.f, 1.6f, 0.f};
   RestingHandState* states[2] = {&rest_left_, &rest_right_};
   const char* roles[2] = {"left", "right"};
@@ -2664,7 +2695,7 @@ void Scene::poll_playspace_reset() {
     scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
                                            controller_pose(controllers, "right"), 0.f);
     std::string err;
-    scenegraph_.publish_now(&err);
+    scenegraph_.publish_now(&err, /*force=*/true);
   }
 }
 
@@ -3524,12 +3555,12 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
 }
 
 void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   scenegraph_.bind_mailbox(mailbox);
 }
 
 void Scene::shutdown_scenegraph() {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   scenegraph_.shutdown();
 }
 
@@ -3540,14 +3571,14 @@ void Scene::tick() {
     dt = std::chrono::duration<float>(now - last_tick_).count();
   }
   dt = clampf(dt, 0.f, 0.05f);
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   last_tick_ = now;
   have_last_tick_ = true;
   tick_locked(dt, now);
 }
 
 void Scene::tick(float dt) {
-  std::lock_guard<std::mutex> lock(mu_);
+  SceneLock lock(mu_, scenegraph_);
   dt = clampf(dt, 0.f, 0.25f);
   std::chrono::steady_clock::time_point now;
   if (have_last_tick_) {

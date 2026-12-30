@@ -188,7 +188,12 @@ class SceneGraphManager {
 
   const std::vector<Model3D>& models() const { return models_; }
   std::vector<Model3D>& mutable_models() { return models_; }
-  bool publish_now(std::string* error = nullptr) { return publish(error); }
+  // force: send even if the payload is unchanged (play-space reset).
+  bool publish_now(std::string* error = nullptr, bool force = false);
+  // Batching: while deferred, mutations only mark the graph dirty; flush_publish()
+  // sends at most one payload, and none if the payload is unchanged.
+  void set_publish_deferred(bool deferred) { publish_deferred_ = deferred; }
+  bool flush_publish(std::string* error = nullptr);
   void remove_helpers_with_prefix(const std::string& prefix);
   const std::string& last_payload() const { return last_payload_; }
   const std::vector<int>& last_retired_sgids() const { return last_retired_; }
@@ -221,6 +226,7 @@ class SceneGraphManager {
   Json visual_node(const Model3D& model) const;
   bool ensure_ready(std::string* error);
   bool publish(std::string* error);
+  bool send_publish(std::string* error, bool force = false);
   void retire_model_sgids(const Model3D& model);
 
   VrBackend* backend_ = nullptr;
@@ -231,6 +237,10 @@ class SceneGraphManager {
   bool overlay_created_ = false;
   bool ever_published_ = false;
   bool shutdown_ = false;
+  bool publish_deferred_ = false;
+  bool publish_dirty_ = false;
+  bool last_publish_ok_ = false;
+  std::string sent_payload_;
   int next_sgid_ = kSceneGraphRootSgid + 1;
   int next_id_ = 1;
   std::vector<Model3D> models_;

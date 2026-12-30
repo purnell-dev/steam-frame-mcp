@@ -944,8 +944,8 @@ def mark_surface(
     Shows the outline and 4 draggable corner handles unless show_outline is
     false. Newest wins: existing surfaces whose footprint is within about 15 cm
     of the new one at a similar height are replaced, and their ids are returned
-    in replaced_ids. Surfaces found by passive resting-controller detection are
-    registered silently without any outline.
+    in replaced_ids. Surfaces are created on demand by this tool. The passive
+    resting-controller detector is off unless STEAM_FRAME_MCP_RESTING_SURFACES=1.
     """
     return tools.mark_surface(
         name,
