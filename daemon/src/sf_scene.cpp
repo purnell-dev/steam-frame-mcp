@@ -1974,7 +1974,6 @@ void Scene::sync_surface_input_mask(const Surface& surface) {
 
 namespace {
 
-constexpr float kBeamMissLengthM = 0.5f;  // SteamVR dashboard laserLength default
 constexpr float kBeamThicknessM = 0.003f;
 
 // Where the controller ray meets the surface plane, or the controller itself
@@ -1999,11 +1998,11 @@ Quat quat_rotate_z_to(Vec3 dir) {
 }  // namespace
 
 // Dashboard hidden: SteamVR draws no laser, so show a thin beam from the tip to
-// the nearest grabbable hit while the trigger is held. Never shown while the
-// dashboard is visible (SteamVR draws its own), never pickable (helper model).
+// whatever this hand's trigger is holding. A press that grabs nothing draws
+// nothing. Never shown while the dashboard is visible (SteamVR draws its own),
+// never pickable (helper model).
 void Scene::tick_laser_beam(const std::vector<ControllerSample>& controllers) {
   const bool allowed = backend_ && !backend_->dashboard_visible();
-  const PoseSample hmd = backend_ ? backend_->hmd_pose() : PoseSample{};
   for (int slot = 0; slot < 2; ++slot) {
     const char* role = slot == 0 ? "left" : "right";
     const std::string id = std::string("__sf_beam_") + role;
@@ -2011,10 +2010,33 @@ void Scene::tick_laser_beam(const std::vector<ControllerSample>& controllers) {
     for (const auto& c : controllers) {
       if (c.role == role) hand = &c;
     }
-    const bool want = allowed && hand && hand->connected && hand->pose.valid &&
-                      hand->trigger_value >= kRayGrabTrigger;
+    const Vec3 from = hand ? hand->origin : Vec3{};
+    Vec3 to{};
+    bool holding = false;
+    if (allowed && hand && hand->connected && hand->pose.valid &&
+        hand->trigger_value >= kRayGrabTrigger) {
+      const RayDragState& drag = ray_drags_[slot];
+      if (drag.active() && drag.hand == role) {
+        holding = true;
+        to = drag.last_pos;
+      } else if (outline_.dragging && outline_.drag_hand == role) {
+        const Surface* s = surfaces_.find(outline_.surface_id);
+        if (s) {
+          holding = true;
+          to = outline_plane_point(*hand, s->center.y);
+        }
+      } else {
+        for (const auto& model : scenegraph_.models()) {
+          if (!model.helper && model.grabbed_by == role) {
+            holding = true;
+            to = model_ray_bounds(model).position;
+            break;
+          }
+        }
+      }
+    }
     BeamCache& cache = beam_[slot];
-    if (!want) {
+    if (!holding) {
       if (cache.shown) {
         scenegraph_.remove_3d_model(id);
         cache = BeamCache{};
@@ -2022,24 +2044,9 @@ void Scene::tick_laser_beam(const std::vector<ControllerSample>& controllers) {
       continue;
     }
     const Vec3 dir = normalize(hand->direction);
-    const Vec3 from = hand->origin;
-    Vec3 to = from + dir * kBeamMissLengthM;
-    bool holding = false;
-    const RayDragState& drag = ray_drags_[slot];
-    if (drag.active() && drag.hand == role) {
-      holding = true;
-      to = drag.last_pos;
-    } else if (outline_.dragging && outline_.drag_hand == role) {
-      holding = true;
-      const Surface* s = surfaces_.find(outline_.surface_id);
-      if (s) to = outline_plane_point(*hand, s->center.y);
-    } else {
-      const LaserHit hit = nearest_laser_hit(*hand, hmd, true, true, true, false, nullptr, false);
-      if (hit.kind != LaserHitKind::None) to = from + dir * hit.t;
-    }
     const float len = length(to - from);
     if (len < 0.01f) to = from + dir * 0.01f;
-    if (cache.shown && cache.holding == holding && length(from - cache.from_) < 0.001f &&
+    if (cache.shown && length(from - cache.from_) < 0.001f &&
         length(to - cache.to_) < 0.001f) {
       continue;
     }
@@ -2063,14 +2070,13 @@ void Scene::tick_laser_beam(const std::vector<ControllerSample>& controllers) {
     r.push(Json(rot.y));
     r.push(Json(rot.z));
     p.set("rotation", std::move(r));
-    p.set("color", Json(holding ? "#ffffff" : "#69b4ff"));
+    p.set("color", Json("#ffffff"));
     p.set("solid", Json(true));
     p.set("helper", Json(true));
     scenegraph_.spawn_3d_model(p);
     cache.shown = true;
     cache.from_ = from;
     cache.to_ = to;
-    cache.holding = holding;
   }
 }
 

@@ -5384,41 +5384,103 @@ static void test_dashboard_overlay_click_grabs_model() {
   std::filesystem::remove_all(cfg, ec);
 }
 
-static void test_laser_beam_only_while_trigger_held_dashboard_hidden() {
+static void test_laser_beam_only_while_mcp_grab_held_dashboard_hidden() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-beam-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
   auto backend = sf::make_mock_backend();
   std::string err;
   CHECK(backend->init(&err));
   sf::Scene scene(backend.get());
-  sf::ControllerSample hand = resting_hand("right", {0.3f, 1.5f, -0.2f});
+  const sf::Vec3 origin{0.3f, 1.5f, -0.2f};
+  const sf::Vec3 target{0.3f, 1.5f, -1.2f};
   sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
-  sf::mock_set_controllers(backend.get(), {left, hand});
-  scene.tick(0.016f);
+  left.direction = {0.f, 1.f, 0.f};
+  auto tick = [&](sf::ControllerSample hand) {
+    sf::mock_set_controllers(backend.get(), {left, hand});
+    scene.tick(0.016f);
+  };
+  sf::ControllerSample miss = resting_hand("right", origin);
+  miss.direction = {0.f, 1.f, 0.f};
+  tick(miss);
   CHECK(beam_model(scene, "right") == nullptr);
 
-  hand.trigger_value = 1.f;
-  sf::mock_set_controllers(backend.get(), {left, hand});
-  scene.tick(0.016f);
-  const sf::Model3D* beam = beam_model(scene, "right");
-  CHECK(beam != nullptr);
-  if (beam) {
-    CHECK(beam->helper);
-    CHECK(beam->color == "#69b4ff");
-    CHECK(!beam->physics);
+  // A plain trigger hold that hits nothing draws nothing.
+  miss.trigger_value = 1.f;
+  for (int i = 0; i < 3; ++i) {
+    tick(miss);
+    CHECK(beam_model(scene, "right") == nullptr);
   }
-  CHECK(beam_model(scene, "left") == nullptr);
+  miss.trigger_value = 0.f;
+  tick(miss);
 
-  hand.trigger_value = 0.f;
-  sf::mock_set_controllers(backend.get(), {left, hand});
-  scene.tick(0.016f);
+  // Hitting a frozen model does not start a grab, so there is still no beam.
+  CHECK(spawn_cube(&scene, "ball", target, false).at("ok").as_bool());
+  sf::Json freeze = sf::Json::object();
+  freeze.set("id", sf::Json("ball"));
+  freeze.set("kind", sf::Json("model"));
+  freeze.set("frozen", sf::Json(true));
+  CHECK(scene.set_frozen(freeze).at("ok").as_bool());
+  tick(aiming_hand("right", origin, target, 1.f));
+  CHECK(!model_by_id(scene.list_3d_models(), "ball").at("ray_grabbed").as_bool());
+  CHECK(beam_model(scene, "right") == nullptr);
+  tick(miss);
+  freeze.set("frozen", sf::Json(false));
+  CHECK(scene.set_frozen(freeze).at("ok").as_bool());
+
+  // Hovering without pressing draws nothing; grabbing shows the beam for the whole hold.
+  tick(aiming_hand("right", origin, target, 0.f));
+  CHECK(beam_model(scene, "right") == nullptr);
+  for (int i = 0; i < 3; ++i) {
+    tick(aiming_hand("right", origin, target, 1.f));
+    CHECK(model_by_id(scene.list_3d_models(), "ball").at("ray_grabbed").as_bool());
+    const sf::Model3D* beam = beam_model(scene, "right");
+    CHECK(beam != nullptr);
+    if (beam) {
+      CHECK(beam->helper);
+      CHECK(beam->color == "#ffffff");
+      CHECK(!beam->physics);
+    }
+    CHECK(beam_model(scene, "left") == nullptr);
+  }
+  tick(aiming_hand("right", origin, target, 0.f));
+  CHECK(beam_model(scene, "right") == nullptr);
+
+  // Close-range grab of a model.
+  {
+    sf::Json listed = scene.list_3d_models();
+    const sf::Json& m = model_by_id(listed, "ball");
+    const sf::Vec3 near{static_cast<float>(m.at("x").as_number()),
+                        static_cast<float>(m.at("y").as_number()),
+                        static_cast<float>(m.at("z").as_number())};
+    tick(aiming_hand("right", near, {near.x, near.y, near.z - 1.f}, 1.f));
+    CHECK(beam_model(scene, "right") != nullptr);
+    tick(aiming_hand("right", near, {near.x, near.y, near.z - 1.f}, 0.f));
+    CHECK(beam_model(scene, "right") == nullptr);
+  }
+
+  // Surface outline drag.
+  const std::string sid = c3_mark(scene, -0.8, -0.6)["id"].as_string();
+  c3_show(scene, sid);
+  sf::ControllerSample down = resting_hand("right", {-0.8f, 1.4f, -0.6f});
+  down.direction = {0.f, -1.f, 0.f};
+  down.trigger_value = 1.f;
+  tick(down);
+  CHECK(beam_model(scene, "right") != nullptr);
+  down.origin.x += 0.1f;
+  tick(down);
+  CHECK(beam_model(scene, "right") != nullptr);
+  down.trigger_value = 0.f;
+  tick(down);
   CHECK(beam_model(scene, "right") == nullptr);
 
   // Dashboard visible: SteamVR draws its own laser, so no beam.
   sf::mock_set_dashboard_visible(backend.get(), true);
-  hand.trigger_value = 1.f;
-  sf::mock_set_controllers(backend.get(), {left, hand});
-  scene.tick(0.016f);
+  down.trigger_value = 1.f;
+  tick(down);
   CHECK(beam_model(scene, "right") == nullptr);
   backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
 }
 
 static void test_surface_input_mask_and_no_drag_growth() {
@@ -5516,7 +5578,7 @@ int main() {
   test_toggle_surfaces_hidden_inert();
   test_nearest_hit_grab_arbitration();
   test_dashboard_overlay_click_grabs_model();
-  test_laser_beam_only_while_trigger_held_dashboard_hidden();
+  test_laser_beam_only_while_mcp_grab_held_dashboard_hidden();
   test_surface_input_mask_and_no_drag_growth();
   test_physics_floor_surface_impulse_sleep();
   test_physics_respawn_wakes_sleeping_body();

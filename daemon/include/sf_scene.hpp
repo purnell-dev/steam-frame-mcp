@@ -249,7 +249,6 @@ class Scene {
     bool shown = false;
     Vec3 from_{};
     Vec3 to_{};
-    bool holding = false;
   };
   BeamCache beam_[2];
   std::chrono::steady_clock::time_point last_tick_{};
