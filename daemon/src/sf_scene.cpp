@@ -11,6 +11,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 
 namespace sf {
@@ -91,12 +92,29 @@ bool env_flag(const char* name) {
 
 }  // namespace
 
+// Runtime resting-surface switch, persisted in settings.json next to surfaces.json.
+std::string settings_json_path() { return default_config_dir() + "/settings.json"; }
+
+Json read_settings() {
+  std::ifstream in(settings_json_path());
+  if (!in) return Json::object();
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  std::string err;
+  Json root = Json::parse(ss.str(), &err);
+  return err.empty() && root.is_object() ? root : Json::object();
+}
+
 Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   idle_timeout_s_ = env_float("SF_CURSOR_IDLE_S", kCursorIdleTimeoutS, 0.f, 60.f);
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
   surfaces_.load_default();
   resting_detection_ = env_flag("STEAM_FRAME_MCP_RESTING_SURFACES");
+  const Json settings = read_settings();
+  if (settings.at("resting_surface").is_bool()) {
+    resting_detection_ = settings.at("resting_surface").as_bool(false);
+  }
   sync_surface_colors();
   cached_chaperone(nullptr, true);
 }
@@ -2284,6 +2302,40 @@ Json Scene::show_toast(const Json& params) {
   return r;
 }
 
+Json Scene::set_resting_surface(const Json& params) {
+  SceneLock lock(mu_, scenegraph_);
+  Json r = Json::object();
+  if (!params.at("enabled").is_bool()) {
+    r.set("ok", Json(false));
+    r.set("error", Json("enabled (bool) is required"));
+    r.set("resting_surface", Json(resting_detection_));
+    return r;
+  }
+  resting_detection_ = params.at("enabled").as_bool(false);
+  if (!resting_detection_) {
+    const std::string removed = surfaces_.clear_resting();
+    if (!removed.empty()) {
+      if (outline_.surface_id == removed) hide_surface_outline();
+      sync_surface_colors();
+    }
+    rest_left_ = rest_right_ = RestingHandState{};
+  }
+  Json settings = read_settings();
+  settings.set("resting_surface", Json(resting_detection_));
+  std::error_code ec;
+  std::filesystem::create_directories(default_config_dir(), ec);
+  const std::string path = settings_json_path();
+  {
+    std::ofstream out(path + ".tmp");
+    out << settings.dump() << "\n";
+  }
+  std::filesystem::rename(path + ".tmp", path, ec);
+  r.set("ok", Json(!ec));
+  if (ec) r.set("error", Json(ec.message()));
+  r.set("resting_surface", Json(resting_detection_));
+  return r;
+}
+
 Json Scene::list_surfaces() const {
   std::lock_guard<std::mutex> lock(mu_);
   Json r = Json::object();
@@ -2293,6 +2345,7 @@ Json Scene::list_surfaces() const {
   r.set("outline_surface_id", Json(outline_.surface_id));
   r.set("outline_fade_after_s", Json(static_cast<double>(outline_.visible ? outline_.fade_after_s : 0.f)));
   r.set("surfaces_hidden", Json(surfaces_hidden_));
+  r.set("resting_surface", Json(resting_detection_));
   return r;
 }
 
@@ -2410,6 +2463,7 @@ Json Scene::remove_surface(const Json& params) {
     return r;
   }
   const bool removed = surfaces_.remove(id);
+  if (removed && id == "surface-rest") rest_left_ = rest_right_ = RestingHandState{};
   if (removed) persist_surfaces();
   if (outline_.surface_id == id) hide_surface_outline();
   if (removed) sync_surface_colors();
@@ -2443,7 +2497,7 @@ Json Scene::mark_surface(const Json& params) {
   s.source = "manual";
   if (params.has("yaw_rad")) s.yaw_rad = static_cast<float>(params.at("yaw_rad").as_number(s.yaw_rad));
   // Newest wins: drop every surface within kSurfaceOverrideMarginM of this footprint.
-  SurfaceOverrideResult placed = surfaces_.add_overriding(s, true);
+  SurfaceOverrideResult placed = surfaces_.add_overriding(s);
   Surface added = placed.surface;
   bool outline_replaced = false;
   for (const auto& id : placed.replaced_ids) {
@@ -2606,62 +2660,50 @@ Json Scene::set_object_physics(const Json& params) {
 
 void Scene::tick_resting(float dt, const PoseSample& hmd,
                          const std::vector<ControllerSample>& controllers) {
-  // Surfaces are created on demand by mark_surface. Passive resting detection is
-  // opt-in (STEAM_FRAME_MCP_RESTING_SURFACES=1); off, resting hands do no work.
-  if (!resting_detection_) return;
+  // Off by default; resting hands then do no surface work. Hide-all makes every
+  // surface inert, so resting neither creates nor moves one while hidden.
+  if (!resting_detection_ || surfaces_hidden_ || outline_.dragging) return;
   const Vec3 hmd_pos = hmd.valid ? hmd.position : Vec3{0.f, 1.6f, 0.f};
   RestingHandState* states[2] = {&rest_left_, &rest_right_};
-  const char* roles[2] = {"left", "right"};
-  ControllerSample left;
-  left.role = "left";
-  ControllerSample right;
-  right.role = "right";
-  for (const auto& c : controllers) {
-    if (c.role == "left")
-      left = c;
-    else if (c.role == "right")
-      right = c;
-  }
-  ControllerSample hands[2] = {left, right};
-  for (int i = 0; i < 2; ++i) {
-    RestingSample sample = sample_from_controller(hands[i]);
-    sample.role = roles[i];
-    bool should = false;
-    resting_update(states[i], sample, hmd_pos, dt, &should);
-    if (!should) continue;
-    // Never replace the surface whose outline handle is being dragged.
-    if (outline_.dragging) continue;
-    Vec3 table = surface_center_from_controller(sample.position);
-    Surface s;
-    s.name = std::string("resting-") + roles[i];
-    s.center = table;
-    s.width_m = kDefaultSurfaceWidthM;
-    s.depth_m = kDefaultSurfaceDepthM;
-    s.yaw_rad = surface_yaw_from_sample(sample);
-    s.source = "resting";
-    s.persistent = false;
-    // Newest wins among passive surfaces within kSurfaceOverrideMarginM; a nearby
-    // persistent manual surface suppresses the resting one instead.
-    SurfaceOverrideResult placed = surfaces_.add_overriding(s, false);
-    if (placed.skipped) continue;
-    for (const auto& id : placed.replaced_ids) {
-      std::fprintf(stderr, "resting surface %s replaced nearby passive surface %s\n",
-                   placed.surface.id.c_str(), id.c_str());
-      if (outline_.surface_id == id) {
-        // Carry a visible outline over to the replacement unless hide-all is on.
-        if (surfaces_hidden_) {
-          hide_surface_outline();
-        } else {
-          show_surface_outline(placed.surface, outline_.base_fade_after_s, outline_.explicit_show);
-        }
+  int i = 0;
+  for (const char* role : {"left", "right"}) {
+    RestingSample sample;
+    sample.role = role;
+    for (const auto& c : controllers) {
+      if (c.role == role) sample = sample_from_controller(c);
+    }
+    sample.role = role;
+    bool rested = false;
+    resting_update(states[i++], sample, hmd_pos, dt, &rested);
+    if (!rested) continue;
+
+    Surface pose;
+    pose.center = surface_center_from_controller(sample.position);
+    pose.yaw_rad = surface_yaw_from_sample(sample);
+    Surface* rest = surfaces_.find("surface-rest");
+    if (rest && !surface_is_passive(*rest)) continue;  // promoted to manual by a handle edit
+    if (rest) {
+      // Dead zone: jitter and tiny shifts leave the surface untouched.
+      if (length(pose.center - rest->center) <= kRestingDeadZoneM &&
+          std::fabs(angle_diff_rad(pose.yaw_rad, rest->yaw_rad)) <= kRestingDeadZoneRad) {
+        continue;
       }
+      rest->center = pose.center;
+      rest->yaw_rad = pose.yaw_rad;
+    } else {
+      pose.id = "surface-rest";
+      pose.name = "resting";
+      pose.source = "resting";
+      pose.persistent = false;
+      surfaces_.add(pose);
+      rest = surfaces_.find("surface-rest");
     }
-    // Passive resting detection stays silent and session-only: register in memory,
-    // no outline, never written to surfaces.json. Capped at kMaxPassiveSurfaces.
-    for (const auto& evicted : surfaces_.cap_passive(kMaxPassiveSurfaces)) {
-      if (outline_.surface_id == evicted) hide_surface_outline();
+    // Silent: never shows the outline. If it is already shown on this surface, or
+    // the surface has a persistent color, follow the new pose in place.
+    if (outline_.visible && outline_.surface_id == "surface-rest") {
+      upsert_outline_models(*rest, outline_.opacity);
     }
-    sync_surface_colors();
+    if (!rest->color.empty()) sync_surface_colors();
   }
 }
 
@@ -2684,11 +2726,12 @@ ChaperoneBounds Scene::cached_chaperone(bool* fallback, bool force) {
 void Scene::poll_playspace_reset() {
   if (!backend_->poll_playspace_reset()) return;
   cached_chaperone(nullptr, true);
-  const auto removed = surfaces_.clear_passive();
-  for (const auto& id : removed) {
-    if (outline_.surface_id == id) hide_surface_outline();
+  const std::string removed = surfaces_.clear_resting();
+  rest_left_ = rest_right_ = RestingHandState{};
+  if (!removed.empty()) {
+    if (outline_.surface_id == removed) hide_surface_outline();
+    sync_surface_colors();
   }
-  if (!removed.empty()) sync_surface_colors();
   if (scenegraph_.has_anchored_models()) {
     const PoseSample hmd = backend_->hmd_pose();
     const auto controllers = backend_->controllers(false);

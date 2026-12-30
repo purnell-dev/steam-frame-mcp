@@ -944,8 +944,8 @@ def mark_surface(
     Shows the outline and 4 draggable corner handles unless show_outline is
     false. Newest wins: existing surfaces whose footprint is within about 15 cm
     of the new one at a similar height are replaced, and their ids are returned
-    in replaced_ids. Surfaces are created on demand by this tool. The passive
-    resting-controller detector is off unless STEAM_FRAME_MCP_RESTING_SURFACES=1.
+    in replaced_ids. Surfaces are created on demand by this tool. The optional
+    resting-controller surface (surface-rest) is separate and is never replaced.
     """
     return tools.mark_surface(
         name,
@@ -998,14 +998,30 @@ def toggle_surfaces_hidden(hidden: bool | None = None) -> dict[str, Any]:
 
 
 @mcp.tool
+def set_resting_surface(enabled: bool) -> dict[str, Any]:
+    """Turn the opt-in resting-controller surface on or off at runtime, no restart.
+
+    Off by default. The choice is saved in settings.json (key resting_surface) and
+    overrides STEAM_FRAME_MCP_RESTING_SURFACES, which is only the initial default.
+    When on, the first qualifying rest creates one session-only surface,
+    surface-rest; later rests move that same surface in place, keeping its id and
+    outline pieces. A rest within about 3 cm and 5 degrees of the current pose is
+    ignored. Resting never shows the outline. Turning it off removes surface-rest.
+    """
+    return tools.set_resting_surface(enabled)
+
+
+@mcp.tool
 def remove_surface(surface_id: str) -> dict[str, Any]:
-    """Remove a registered surface by id."""
+    """Remove a registered surface by id. Removing surface-rest is allowed; the
+    next qualifying rest recreates it with the same id."""
     return tools.remove_surface(surface_id)
 
 
 @mcp.tool
 def list_surfaces() -> dict[str, Any]:
-    """List registered tabletop surfaces."""
+    """List registered tabletop surfaces, plus resting_surface (whether the
+    opt-in resting detector is on)."""
     return tools.list_surfaces()
 
 

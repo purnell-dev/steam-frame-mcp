@@ -761,6 +761,17 @@ class MockDaemon:
             if self.outline_surface_id == surface_id:
                 self.outline_surface_id = ""
             result = {"ok": existed, "id": surface_id, "removed": existed}
+        elif method == "set_resting_surface":
+            enabled = params.get("enabled")
+            if not isinstance(enabled, bool):
+                result = {
+                    "ok": False,
+                    "error": "enabled (bool) is required",
+                    "resting_surface": getattr(self, "resting_surface", False),
+                }
+            else:
+                self.resting_surface = enabled
+                result = {"ok": True, "resting_surface": enabled}
         elif method == "list_surfaces":
             hidden = getattr(self, "surfaces_hidden", False)
             result = {
@@ -774,6 +785,7 @@ class MockDaemon:
                     else 0.0
                 ),
                 "surfaces_hidden": hidden,
+                "resting_surface": getattr(self, "resting_surface", False),
             }
         elif method == "show_surface_outline":
             surface_id = str(params.get("surface_id") or params.get("id") or "")

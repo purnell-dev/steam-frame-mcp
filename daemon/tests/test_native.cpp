@@ -1307,7 +1307,7 @@ static std::string read_file_text(const std::string& path) {
   return ss.str();
 }
 
-static void test_passive_surfaces_session_only_and_capped() {
+static void test_resting_surface_session_only() {
   // Registry level: save excludes passive surfaces; load ignores legacy passive entries.
   const std::string dir = std::string("/tmp/sf-mcp-native-passive-") + std::to_string(getpid());
   std::filesystem::create_directories(dir);
@@ -1318,38 +1318,25 @@ static void test_passive_surfaces_session_only_and_capped() {
     manual.name = "desk";
     manual.source = "manual";
     reg.add(manual);
-    for (int i = 0; i < 6; ++i) {
-      sf::Surface p;
-      p.name = "resting-" + std::to_string(i);
-      p.source = "resting";
-      p.persistent = false;
-      p.center = {static_cast<float>(i) * 2.f, 0.8f, 3.f};
-      reg.add(p);
-      reg.cap_passive(sf::kMaxPassiveSurfaces);
-      CHECK(reg.passive_count() <= sf::kMaxPassiveSurfaces);
-    }
-    CHECK(reg.passive_count() == sf::kMaxPassiveSurfaces);
-    CHECK(reg.surfaces().size() == 5);
-    // Oldest passive surfaces (resting-0, resting-1) were evicted; newest kept.
-    bool has_old = false;
-    bool has_new = false;
-    for (const auto& s : reg.surfaces()) {
-      if (s.name == "resting-0" || s.name == "resting-1") has_old = true;
-      if (s.name == "resting-5") has_new = true;
-    }
-    CHECK(!has_old);
-    CHECK(has_new);
+    sf::Surface rest;
+    rest.id = "surface-rest";
+    rest.name = "resting";
+    rest.source = "resting";
+    rest.persistent = false;
+    reg.add(rest);
+    CHECK(reg.find("surface-rest") != nullptr);
     std::string err;
     CHECK(reg.save(path, &err));
     const std::string text = read_file_text(path);
     CHECK(text.find("\"desk\"") != std::string::npos);
-    CHECK(text.find("resting-") == std::string::npos);
+    CHECK(text.find("surface-rest") == std::string::npos);
     sf::SurfaceRegistry loaded;
     CHECK(loaded.load(path, &err));
     CHECK(loaded.surfaces().size() == 1);
     CHECK(loaded.surfaces()[0].name == "desk");
-    CHECK(reg.clear_passive().size() == 4);
+    CHECK(reg.clear_resting() == "surface-rest");
     CHECK(reg.surfaces().size() == 1);
+    CHECK(reg.clear_resting().empty());
   }
   {
     // Legacy file containing a resting surface: skipped on load.
@@ -4325,30 +4312,24 @@ static void test_surface_proximity_override() {
     sf::Surface passive = reg.add(mk_surface("passive", 0.3f, 0.8f, 0.1f, 0.f, true));
     sf::Surface far = reg.add(mk_surface("far", 3.f, 0.8f, 0.f));
     sf::Surface high = reg.add(mk_surface("shelf", 0.f, 1.1f, 0.f));
-    sf::SurfaceOverrideResult res = reg.add_overriding(mk_surface("newest", 0.05f, 0.8f, 0.f), true);
-    CHECK(!res.skipped);
-    CHECK(res.replaced_ids.size() == 2);
+    sf::SurfaceOverrideResult res = reg.add_overriding(mk_surface("newest", 0.05f, 0.8f, 0.f));
+    CHECK(res.replaced_ids.size() == 1);
     CHECK(reg.find(first.id) == nullptr);
-    CHECK(reg.find(passive.id) == nullptr);
+    CHECK(reg.find(passive.id) != nullptr);  // resting surface is separate
     CHECK(reg.find(far.id) != nullptr);
     CHECK(reg.find(high.id) != nullptr);
     CHECK(reg.find(res.surface.id) != nullptr);
-    CHECK(reg.surfaces().size() == 3);
+    CHECK(reg.surfaces().size() == 4);
   }
-  // Registry: resting newest wins over passive, but never deletes a manual surface.
+  // Registry: a manual mark never replaces the separate resting surface.
   {
     sf::SurfaceRegistry reg;
-    sf::Surface p1 = reg.add(mk_surface("p1", 0.f, 0.8f, 0.f, 0.f, true));
-    sf::SurfaceOverrideResult res =
-        reg.add_overriding(mk_surface("p2", 0.05f, 0.8f, 0.02f, 0.f, true), false);
-    CHECK(!res.skipped);
-    CHECK(res.replaced_ids.size() == 1 && res.replaced_ids[0] == p1.id);
-    CHECK(reg.surfaces().size() == 1);
-    sf::Surface manual = reg.add(mk_surface("desk", 2.f, 0.8f, 0.f));
-    sf::SurfaceOverrideResult skip =
-        reg.add_overriding(mk_surface("p3", 2.1f, 0.8f, 0.f, 0.f, true), false);
-    CHECK(skip.skipped);
-    CHECK(reg.find(manual.id) != nullptr);
+    sf::Surface rest = mk_surface("resting", 0.f, 0.8f, 0.f, 0.f, true);
+    rest.id = "surface-rest";
+    reg.add(rest);
+    sf::SurfaceOverrideResult res = reg.add_overriding(mk_surface("desk", 0.05f, 0.8f, 0.f));
+    CHECK(res.replaced_ids.empty());
+    CHECK(reg.find("surface-rest") != nullptr);
     CHECK(reg.surfaces().size() == 2);
   }
 
@@ -4411,7 +4392,8 @@ static void test_surface_proximity_override() {
     for (int i = 0; i < 16; ++i) scene.tick(0.1f);
     listed = scene.list_surfaces();
     CHECK(listed.at("surfaces").items().size() == 1);
-    CHECK(listed.at("surfaces").items()[0].at("id").as_string() != first_id);
+    CHECK(listed.at("surfaces").items()[0].at("id").as_string() == first_id);
+    CHECK(first_id == "surface-rest");
     CHECK(std::fabs(listed.at("surfaces").items()[0].at("x").as_number() - 0.65) < 1e-3);
 
     // Second controller rests on the same desk -> replaces, not duplicates.
@@ -4421,7 +4403,7 @@ static void test_surface_proximity_override() {
     for (int i = 0; i < 16; ++i) scene.tick(0.1f);
     listed = scene.list_surfaces();
     CHECK(listed.at("surfaces").items().size() == 1);
-    CHECK(listed.at("surfaces").items()[0].at("name").as_string() == "resting-left");
+    CHECK(listed.at("surfaces").items()[0].at("id").as_string() == "surface-rest");
 
     // Manual surface elsewhere; resting next to it is suppressed and manual survives.
     sf::Json mm = sf::Json::object();
@@ -4438,7 +4420,9 @@ static void test_surface_proximity_override() {
                                               resting_hand("right", {-0.55f, 0.85f, -0.3f})});
     for (int i = 0; i < 16; ++i) scene.tick(0.1f);
     listed = scene.list_surfaces();
+    // Separate: the resting surface moves next to the manual one without touching it.
     CHECK(listed.at("surfaces").items().size() == before);
+    CHECK(listed.at("surfaces").items().size() == 2);
     bool manual_present = false;
     for (const auto& s : listed.at("surfaces").items()) {
       if (s.at("id").as_string() == manual.at("id").as_string()) manual_present = true;
@@ -4711,7 +4695,8 @@ static void test_resting_latch_jitter_no_churn() {
   for (int i = 0; i < 16; ++i) scene.tick(0.1f);
   listed = scene.list_surfaces();
   CHECK(listed.at("surfaces").items().size() == 1);
-  CHECK(listed.at("surfaces").items()[0].at("id").as_string() != id);
+  CHECK(listed.at("surfaces").items()[0].at("id").as_string() == id);
+  CHECK(id == "surface-rest");
 
   // Latch unit checks: grip press re-arms; tracking lost > 0.5 s re-arms.
   sf::RestingHandState st;
@@ -5615,6 +5600,183 @@ static void test_outline_publish_batched_and_fade_in_place() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+
+static const sf::Json* surface_json_by_id(const sf::Json& listed, const char* id) {
+  for (const auto& s : listed.at("surfaces").items()) {
+    if (s.at("id").as_string() == id) return &s;
+  }
+  return nullptr;
+}
+
+static std::map<std::string, int> rest_outline_sgids(sf::Scene& scene) {
+  std::map<std::string, int> out;
+  for (const auto& m : scene.scenegraph().models()) {
+    if (m.helper && m.id.rfind("__sf_outline_surface-rest_", 0) == 0) out[m.id] = m.rendermodel_sgid;
+  }
+  return out;
+}
+
+static void rest_for(sf::Scene& scene, sf::VrBackend* backend, sf::Vec3 right_pos, int ticks = 20) {
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend, {left, resting_hand("right", right_pos)});
+  for (int i = 0; i < ticks; ++i) scene.tick(0.1f);
+}
+
+static void test_single_resting_surface() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-onerest-") + std::to_string(getpid());
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
+
+  // Off by default: resting creates nothing, and the toggle turns it on and persists.
+  {
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    rest_for(scene, backend.get(), {0.6f, 0.85f, -0.7f});
+    CHECK(scene.list_surfaces().at("surfaces").items().empty());
+    CHECK(!scene.list_surfaces().at("resting_surface").as_bool(true));
+    sf::Json on = sf::Json::object();
+    on.set("enabled", sf::Json(true));
+    sf::Json res = scene.set_resting_surface(on);
+    CHECK(res.at("ok").as_bool());
+    CHECK(res.at("resting_surface").as_bool());
+    rest_for(scene, backend.get(), {0.6f, 0.85f, -0.7f});
+    CHECK(surface_json_by_id(scene.list_surfaces(), "surface-rest") != nullptr);
+    backend->shutdown();
+  }
+  {
+    // Persisted on: a new scene enables the detector without the env var.
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    CHECK(scene.list_surfaces().at("resting_surface").as_bool());
+    rest_for(scene, backend.get(), {0.6f, 0.85f, -0.7f});
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(surface_json_by_id(listed, "surface-rest") != nullptr);
+    CHECK(!listed.at("outline_visible").as_bool(true));  // never auto-shows
+
+    auto sends = [&]() { return scene.scenegraph().mock_mailbox().send_count(); };
+    // Show the outline explicitly so a real move has something to publish.
+    c3_show(scene, "surface-rest");
+    const auto sgids = rest_outline_sgids(scene);
+    CHECK(sgids.size() >= 7);
+
+    // Jitter and a shift inside the dead zone (2 cm): no change, no publish.
+    int before = sends();
+    for (int i = 0; i < 60; ++i) {
+      const float j = (i % 2) ? 0.004f : -0.004f;
+      rest_for(scene, backend.get(), {0.6f + j, 0.85f, -0.7f - j}, 1);
+    }
+    rest_for(scene, backend.get(), {0.62f, 0.85f, -0.7f});
+    CHECK(sends() == before);
+    listed = scene.list_surfaces();
+    const sf::Json* rest = surface_json_by_id(listed, "surface-rest");
+    CHECK(rest && std::fabs(rest->at("x").as_number() - 0.6) < 1e-4);
+
+    // Real move (10 cm): same id, one publish, same outline pieces.
+    rest_for(scene, backend.get(), {0.7f, 1.3f, -0.7f}, 3);
+    before = sends();
+    rest_for(scene, backend.get(), {0.7f, 0.85f, -0.7f});
+    listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    rest = surface_json_by_id(listed, "surface-rest");
+    CHECK(rest && std::fabs(rest->at("x").as_number() - 0.7) < 1e-3);
+    CHECK(sends() - before == 1);
+    CHECK(rest_outline_sgids(scene) == sgids);
+    CHECK(listed.at("outline_surface_id").as_string() == "surface-rest");
+
+    // Yaw-only turn past 5 degrees, in place: same id, one publish.
+    {
+      auto turned = [&](float deg, int ticks) {
+        sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+        left.trigger_value = 1.f;
+        left.trigger = true;
+        sf::ControllerSample right = resting_hand("right", {0.7f, 0.85f, -0.7f});
+        const float a = deg * 3.14159265f / 180.f;
+        right.direction = {std::sin(a), 0.f, -std::cos(a)};
+        right.pose.orientation = sf::quat_from_euler_deg(0.f, deg, 0.f);
+        sf::mock_set_controllers(backend.get(), {left, right});
+        for (int i = 0; i < ticks; ++i) scene.tick(0.1f);
+      };
+      turned(2.f, 20);  // inside the yaw dead zone
+      listed = scene.list_surfaces();
+      rest = surface_json_by_id(listed, "surface-rest");
+      CHECK(rest && std::fabs(rest->at("yaw_rad").as_number()) < 1e-3);
+      before = sends();
+      turned(20.f, 25);
+      listed = scene.list_surfaces();
+      CHECK(listed.at("surfaces").items().size() == 1);
+      rest = surface_json_by_id(listed, "surface-rest");
+      CHECK(rest && std::fabs(std::fabs(rest->at("yaw_rad").as_number()) - 20.0 * 3.14159265 / 180.0) < 0.02);
+      CHECK(sends() - before == 1);
+      CHECK(rest_outline_sgids(scene) == sgids);
+      turned(0.f, 25);  // back, so later position checks are unaffected
+    }
+
+    // mark_surface nearby leaves the resting surface alone.
+    sf::Json m = sf::Json::object();
+    m.set("name", sf::Json("desk"));
+    m.set("x", sf::Json(0.72));
+    m.set("y", sf::Json(0.815));
+    m.set("z", sf::Json(-0.7));
+    m.set("show_outline", sf::Json(false));
+    sf::Json marked = scene.mark_surface(m);
+    CHECK(marked.at("replaced_ids").items().empty());
+    CHECK(surface_json_by_id(listed, "surface-rest") != nullptr);
+
+    // remove_surface works; the next rest recreates the same id, silently.
+    sf::Json rm = sf::Json::object();
+    rm.set("surface_id", sf::Json("surface-rest"));
+    CHECK(scene.remove_surface(rm).at("removed").as_bool());
+    listed = scene.list_surfaces();
+    CHECK(surface_json_by_id(listed, "surface-rest") == nullptr);
+    rest_for(scene, backend.get(), {0.7f, 0.85f, -0.7f});
+    listed = scene.list_surfaces();
+    CHECK(surface_json_by_id(listed, "surface-rest") != nullptr);
+    CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+
+    // Hide-all: resting neither moves nor recreates while hidden.
+    sf::Json hide = sf::Json::object();
+    hide.set("hidden", sf::Json(true));
+    scene.toggle_surfaces_hidden(hide);
+    rest_for(scene, backend.get(), {0.95f, 1.3f, -0.7f}, 3);
+    rest_for(scene, backend.get(), {0.95f, 0.85f, -0.7f});
+    listed = scene.list_surfaces();
+    rest = surface_json_by_id(listed, "surface-rest");
+    CHECK(rest && std::fabs(rest->at("x").as_number() - 0.7) < 1e-3);
+    hide.set("hidden", sf::Json(false));
+    scene.toggle_surfaces_hidden(hide);
+
+    // Turning it off removes the resting surface and persists off.
+    sf::Json off = sf::Json::object();
+    off.set("enabled", sf::Json(false));
+    CHECK(scene.set_resting_surface(off).at("ok").as_bool());
+    listed = scene.list_surfaces();
+    CHECK(surface_json_by_id(listed, "surface-rest") == nullptr);
+    backend->shutdown();
+  }
+  {
+    setenv("STEAM_FRAME_MCP_RESTING_SURFACES", "1", 1);  // persisted off wins over env
+    auto backend = sf::make_mock_backend();
+    std::string err;
+    CHECK(backend->init(&err));
+    sf::Scene scene(backend.get());
+    unsetenv("STEAM_FRAME_MCP_RESTING_SURFACES");
+    CHECK(!scene.list_surfaces().at("resting_surface").as_bool(true));
+    rest_for(scene, backend.get(), {0.6f, 0.85f, -0.7f});
+    CHECK(surface_json_by_id(scene.list_surfaces(), "surface-rest") == nullptr);
+    backend->shutdown();
+  }
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -5647,11 +5809,12 @@ int main() {
   test_png_crop_and_uniform();
   test_vr_screenshot_helpers();
   test_ei_dry_run();
+  test_single_resting_surface();
   test_resting_detection_off_by_default();
   test_outline_publish_batched_and_fade_in_place();
   test_resting_surface_detection();
   test_mark_surface_outline_flag();
-  test_passive_surfaces_session_only_and_capped();
+  test_resting_surface_session_only();
   test_surface_proximity_override();
   test_surface_outline_persist();
   test_corner_handle_resize();

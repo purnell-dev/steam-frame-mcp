@@ -46,7 +46,10 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
     if (!hand.connected || !hand.valid) return;
     const bool pressed = hand.trigger_value >= kRestingTriggerMax || hand.grip ||
                          hand.grip_value >= kRestingGripMax;
-    if (pressed || length(hand.position - state->fired_position) > kRestingRearmMoveM) {
+    // A turn past the yaw dead zone re-arms too, so a rotated rest can move the surface.
+    const bool turned =
+        quat_angle_between(hand.orientation, state->fired_orientation) > kRestingDeadZoneRad;
+    if (pressed || turned || length(hand.position - state->fired_position) > kRestingDeadZoneM) {
       resting_rearm(state);
     }
     state->has_pose = true;
@@ -80,6 +83,7 @@ void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd
       if (should_register) *should_register = true;
       state->fired = true;
       state->fired_position = hand.position;
+      state->fired_orientation = hand.orientation;
     }
   } else {
     state->still_s = 0.f;
@@ -475,19 +479,11 @@ std::vector<std::string> SurfaceRegistry::nearby_ids(const Surface& s) const {
   return ids;
 }
 
-SurfaceOverrideResult SurfaceRegistry::add_overriding(Surface s, bool manual) {
+SurfaceOverrideResult SurfaceRegistry::add_overriding(Surface s) {
   SurfaceOverrideResult out;
-  const auto near = nearby_ids(s);
-  if (!manual) {
-    for (const auto& id : near) {
-      const Surface* other = find(id);
-      if (other && !surface_is_passive(*other)) {
-        out.skipped = true;
-        return out;
-      }
-    }
-  }
-  for (const auto& id : near) {
+  for (const auto& id : nearby_ids(s)) {
+    const Surface* other = find(id);
+    if (other && surface_is_passive(*other)) continue;  // resting surface is separate
     if (remove(id)) out.replaced_ids.push_back(id);
   }
   out.surface = add(std::move(s));
@@ -508,35 +504,14 @@ Json SurfaceRegistry::to_json() const {
   return arr;
 }
 
-int SurfaceRegistry::passive_count() const {
-  int n = 0;
+std::string SurfaceRegistry::clear_resting() {
   for (const auto& s : surfaces_) {
-    if (surface_is_passive(s)) ++n;
+    if (!surface_is_passive(s)) continue;
+    const std::string id = s.id;
+    remove(id);
+    return id;
   }
-  return n;
-}
-
-std::vector<std::string> SurfaceRegistry::cap_passive(int max_passive) {
-  std::vector<std::string> evicted;
-  while (passive_count() > max_passive) {
-    auto it = std::find_if(surfaces_.begin(), surfaces_.end(),
-                           [](const Surface& s) { return surface_is_passive(s); });
-    if (it == surfaces_.end()) break;
-    evicted.push_back(it->id);
-    surfaces_.erase(it);
-  }
-  return evicted;
-}
-
-std::vector<std::string> SurfaceRegistry::clear_passive() {
-  std::vector<std::string> removed;
-  for (const auto& s : surfaces_) {
-    if (surface_is_passive(s)) removed.push_back(s.id);
-  }
-  surfaces_.erase(std::remove_if(surfaces_.begin(), surfaces_.end(),
-                                 [](const Surface& s) { return surface_is_passive(s); }),
-                  surfaces_.end());
-  return removed;
+  return {};
 }
 
 bool SurfaceRegistry::load(const std::string& path, std::string* error) {

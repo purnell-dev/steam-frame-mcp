@@ -20,7 +20,8 @@ constexpr float kRestingTriggerMax = 0.25f;
 // displaced from the fired position by more than this, or trigger/grip pressed.
 // Per-frame jitter and tracking dropouts (Frame controllers drop to
 // Calibrating_InProgress for seconds while lying still) never re-arm it.
-constexpr float kRestingRearmMoveM = 0.05f;
+constexpr float kRestingDeadZoneM = 0.03f;  // re-arm and move threshold
+constexpr float kRestingDeadZoneRad = 5.f * kDegToRad;
 constexpr float kRestingGripMax = 0.6f;
 constexpr float kControllerShellOffsetM = 0.035f;
 constexpr float kDefaultSurfaceWidthM = 0.80f;
@@ -72,7 +73,6 @@ struct Surface {
   float color_opacity = kDefaultSurfaceColorOpacity;
 };
 
-constexpr int kMaxPassiveSurfaces = 4;
 
 inline bool surface_is_passive(const Surface& s) {
   return !s.persistent || s.source == "resting" || s.source == "passive";
@@ -97,6 +97,7 @@ struct RestingHandState {
   float still_s = 0.f;
   bool fired = false;
   Vec3 fired_position;   // where the hand was when it fired
+  Quat fired_orientation{};
 };
 
 struct SurfaceVisualizer {
@@ -132,7 +133,6 @@ float surface_footprint_distance(const Surface& a, const Surface& b);
 struct SurfaceOverrideResult {
   Surface surface;
   std::vector<std::string> replaced_ids;
-  bool skipped = false;  // resting surface suppressed by a nearby manual surface
 };
 
 bool surface_contains_xz(const Surface& s, Vec3 p, float height_tol_m = kSurfaceHeightTolM);
@@ -169,19 +169,14 @@ class SurfaceRegistry {
   const Surface* find(const std::string& id) const;
   bool contains_controller(Vec3 p) const;
   Surface add(Surface s);
-  // Newest wins. manual=true: remove every nearby surface (manual or passive), then add.
-  // manual=false (passive resting): if a nearby persistent manual surface exists, skip;
-  // otherwise remove nearby passive surfaces, then add.
-  SurfaceOverrideResult add_overriding(Surface s, bool manual);
+  // Newest wins: remove every nearby manual surface, then add. The resting surface
+  // (surface-rest) is separate and never replaced.
+  SurfaceOverrideResult add_overriding(Surface s);
   std::vector<std::string> nearby_ids(const Surface& s) const;
   bool remove(const std::string& id);
   Json to_json() const;
-  int passive_count() const;
-  // Evict oldest passive surfaces until at most max_passive remain. Returns evicted ids.
-  std::vector<std::string> cap_passive(int max_passive = kMaxPassiveSurfaces);
-  // Drop all passive (session-only) surfaces. Returns removed ids.
-  std::vector<std::string> clear_passive();
-
+  // Drop the session-only resting surface. Returns its id, or empty if absent.
+  std::string clear_resting();
  private:
   std::string next_id();
   std::vector<Surface> surfaces_;
